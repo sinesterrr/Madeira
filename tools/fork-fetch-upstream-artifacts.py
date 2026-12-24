@@ -75,8 +75,10 @@ def main():
         if not (llvm / '.madeira-cache.sha256').is_file():
             sys.exit('upstream LLVM artifact lacks .madeira-cache.sha256')
         subprocess.run(['sh', '-c', 'cd "$1" && shasum -a 256 -c .madeira-cache.sha256 >/dev/null', 'sh', str(llvm)], check=True)
-        subprocess.run([sys.executable, str(ROOT / 'tools/build/runtime-components.py'), 'verify', 'all'],
-                       cwd=ROOT, check=True)
+        import os
+        env = dict(os.environ, MADEIRA_RUNTIME_SDK=sdk)
+        subprocess.run([sys.executable, str(ROOT / 'tools/build/runtime-components.py'), 'stage', 'all'],
+                       cwd=ROOT, env=env, check=True)
         return 0
     sys.exit(f'no upstream {WORKFLOW} run has the complete artifact set for SDK key {sdk}')
 
