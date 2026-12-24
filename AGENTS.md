@@ -137,9 +137,17 @@ builds only the app stage:
 ### Personal SideStore source
 
 - Branch `sidestore` is a separate branch containing only `apps.json`; **never merge it
-  into `main`**.
-- Raw source URL:
+  into `main`**.  It is the build workflow's backend data for this fork.
+- Raw source URL for this fork alone:
   `https://raw.githubusercontent.com/sinesterrr/Madeira/sidestore/apps.json`
+- **One combined personal source** lives in `sinesterrr/sidestore`
+  (`https://github.com/sinesterrr/sidestore`, local folder `/home/ubuntu/IOS/sidestore`):
+  `https://raw.githubusercontent.com/sinesterrr/sidestore/main/apps.json` lists both
+  iBuilder Fork (`dev.ibuilder.app`) and Madeira Fork (`com.willfaust.madeora`).  That is
+  the URL to add in SideStore.  Its `Update SideStore source` workflow runs every 5
+  minutes + manual dispatch, fetches both forks' `sidestore` branch `apps.json` files,
+  merges the app entries/versions, and commits when changed.  Keep updating the
+  per-fork `sidestore` branch in fork builds; it feeds the combined source.
 - Source identifier `com.sinesterrr.madeira.source`, app name `Madeira Fork`, bundle id
   `com.willfaust.madeora`, version entries newest first (up to 5 kept), each with
   `downloadURL` pointing at the `fork-v<version>` release asset
@@ -234,6 +242,12 @@ builds only the app stage:
 - Commit `f3a9dc0` — `docs: add fork AGENTS.md [skip ci]`: added this English guide
   (later updated with the English history above; docs commits use `[skip ci]` so they do
   not start another build).
+- Created combined personal SideStore source repo `sinesterrr/sidestore` at
+  `/home/ubuntu/IOS/sidestore` (`apps.json`, `README.md`,
+  `.github/workflows/update.yml`) containing both iBuilder Fork and Madeira Fork entries;
+  it merges both fork `sidestore` branches every 5 minutes.  Initial manual workflow
+  dispatch passed.  Add only
+  `https://raw.githubusercontent.com/sinesterrr/sidestore/main/apps.json` in SideStore.
 - Current state at 2026-12-24 18:28 UTC: no fork IPA release or SideStore version entry
   yet.  `Fork Build Madeira` run `51643363165` (head `ebacc27`) is queued on `xcode-27`
   due GitHub-hosted macOS capacity; retry workflow is active.  Local Python tooling
