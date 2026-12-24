@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion == 'cancelled'
+    if: github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Retry if the job never acquired a runner
@@ -48,5 +48,5 @@ jobs:
             echo "Not retrying run $RUN_ID: $attempts Fork Build Madeira runs already for $SHA."
             exit 0
           fi
-          echo "Run $RUN_ID was cancelled with zero steps (runner capacity). Dispatching a retry ($attempts run(s) for $SHA so far)."
+          echo "Run $RUN_ID did not start (runner capacity). Dispatching a retry ($attempts run(s) for $SHA so far)."
           gh workflow run fork-build.yml --repo "$REPO" --ref main
