@@ -165,3 +165,78 @@ builds only the app stage:
 - If `fork-fetch-upstream-artifacts.py` is tested locally, remember `stage` writes runtime
   DLLs into `app/Madeira`; restore/clean those tracked working-tree changes afterwards
   (`git restore -- app/Madeira`; remove untracked generated files under `app/Madeira`).
+
+## User requirements and decisions (2026-12-24)
+
+- The owner has a GameSir X5 Lite controller with no vibration motors; iOS still reports
+  controller haptics, so game rumble goes to the pad and the iPhone does not vibrate.
+  Both personal forks (iBuilder and Madeira) must add an opt-in way to force iPhone
+  rumble; on Madeira it is `env.MADEIRA_FORCE_PHONE_RUMBLE` (default off), global via
+  Settings > Display and Graphics, with player 1 rumble sent to the iPhone Taptic Engine.
+- The fork must automatically merge upstream `willfaust/Madeira` main, keep the patch,
+  build the IPA and publish it in the owner's personal SideStore source.
+- The owner has no Mac and prefers free options.  Explored Codemagic (free 250 Mac mini
+  M2 min/month, Xcode 27.2, long queues) and `xtool` on Linux (still needs Apple ID Xcode
+  27.1 `.xip`; cannot handle Madeira's macOS native toolchain).  For now the owner chose
+  to keep the GitHub Actions `xcode-27` queue + auto-retry running; no self-hosted Mac
+  runner, no Codemagic config, and no paid cloud Mac was set up.
+- Keep this `AGENTS.md` in English and up to date with what the fork changed and how its
+  automation works.
+- `fork-sync.yml` uses `-X ours` for Madeira conflicts so the Force iPhone rumble patch is
+  retained; iBuilder's sync instead fails loudly on conflict because its patch touches
+  files upstream may also edit.  Both syncs explicitly dispatch their build workflow after
+  a changed merge (needed because `GITHUB_TOKEN` pushes do not trigger other workflows).
+- `sidestore` branches are intentionally separate from `main`; GitHub's recent-push
+  "Compare & pull request" banner for them is normal and should be ignored, not merged
+  or opened as a PR.
+
+## Completed work / history
+
+- Local clone created from upstream `willfaust/Madeira` main at `41b8020`
+  (`Merge pull request #727 from willfaust/outside-prs-dec24`, 2026-12-24); submodules
+  `FEX`, `wine`, `dxmt`, `madeira-dock` initialized shallow at their pinned commits.
+  Fork `sinesterrr/Madeira` created via GitHub REST fork API; `origin` points to the fork,
+  `upstream` to `willfaust/Madeira`.
+- Commit `f3f206b` — `feat: force iPhone rumble option for controllers without motors`:
+  implemented `env.MADEIRA_FORCE_PHONE_RUMBLE` in `PadOutput.h/.m`
+  (`madeira_pad_output_set_force_phone_rumble`, `_phone` channel mode on slot 0,
+  phone `CHHapticEngine`, `g_rumble` teardown/recreate in configure), wired
+  `GamepadInput.configuredForcePhoneRumble` -> `beginPadOutput` setter, added the Settings
+  toggle/footer, config catalog overlay row, six-language strings, `CONTROLLERS.md` entry,
+  and updated `tests/host/check-pad-output.py` (7 `beginPadOutput(` occurrences, phone
+  setter, `initAndReturnError:`, `g_force_phone_rumble`).  `check-pad-output.py` passed;
+  `check-config-catalog.py` and `check-translations.py` had pre-existing upstream
+  drift/failures unrelated to the new entries; `check-hunt-pad-output.py` skipped locally
+  because clang/GCC libobjc is unavailable on this Linux host.
+- Created the remote `sidestore` branch as an orphan branch containing the personal
+  `apps.json` source (`com.sinesterrr.madeira.source`, app `Madeira Fork`, bundle id
+  `com.willfaust.madeora`, min OS 26.0, entitlements/privacy strings, empty `versions`
+  initially).  The branch contains only `apps.json` and is not merged into `main`.
+- Commit `5e2e912` — `ci: fork build, upstream sync and SideStore source update`:
+  added `.github/workflows/fork-build.yml`, `fork-sync.yml`, `fork-retry.yml`,
+  `tools/fork-fetch-upstream-artifacts.py`, and `tools/fork-update-source.py`.  Also
+  disabled upstream `.github/workflows/build.yml` in the fork via the Actions API
+  (`disabled_manually`) so pushes do not launch the multi-hour full native build.
+- Commit `be3db0e` — `ci: validate and stage reused runtime components`: fixed the artifact
+  fetch script to pass `MADEIRA_RUNTIME_SDK` and run
+  `runtime-components.py stage all` (not `verify all` before staging); tested locally with
+  upstream SDK key `f4d1acaa8ca6770ebfa7` and upstream run `51638942501`: downloaded and
+  extracted native LLVM/FEX/i386 + all runtime artifacts, LLVM checksum verified, stage
+  passed, then restored/cleaned the staged `app/Madeira` working-tree changes.
+- Commit `7d7f2d9` — `ci: retry fork build when runner queue cancels before start`: fixed
+  retry workflow condition to trigger when run conclusion is not `success` (GitHub macOS
+  queue cancellation can appear as `failure` or `cancelled`), still retrying only when all
+  jobs executed zero steps and SHA is still `main`, capped at 8 runs per SHA.
+- Commit `ebacc27` — `ci: dispatch fork build after upstream sync`: fixed Madeira
+  `fork-sync.yml` to request `actions: write`, compare before/after merge, push main, and
+  explicitly `gh workflow run fork-build.yml` when changed (previously the sync did not
+  reliably start the build).
+- Commit `f3a9dc0` — `docs: add fork AGENTS.md [skip ci]`: added this English guide
+  (later updated with the English history above; docs commits use `[skip ci]` so they do
+  not start another build).
+- Current state at 2026-12-24 18:28 UTC: no fork IPA release or SideStore version entry
+  yet.  `Fork Build Madeira` run `51643363165` (head `ebacc27`) is queued on `xcode-27`
+  due GitHub-hosted macOS capacity; retry workflow is active.  Local Python tooling
+  (`fork-fetch-upstream-artifacts.py`, `fork-update-source.py`) passes `py_compile`;
+  `tests/host/check-pad-output.py` passes.  Check Actions/releases for latest status and
+  update this history when a release/build changes fork state.
