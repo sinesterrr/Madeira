@@ -1,0 +1,52 @@
+name: Fork Build Retry
+
+# GitHub sometimes cancels a hosted macOS job after ~15 minutes in the queue when no
+# runner of the requested image can be acquired. Retry those queue-only cancellations
+# automatically, with a cap. A real build failure or a manual cancel after the job
+# started is not retried.
+
+on:
+  workflow_run:
+    workflows: ["Fork Build Madeira"]
+    types: [completed]
+
+concurrency:
+  group: fork-build-retry
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retry if the job never acquired a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")"
+          steps="$(jq '[.jobs[].steps | length] | add // 0' <<<"$jobs")"
+          if [ "$steps" -ne 0 ]; then
+            echo "Not retrying run $RUN_ID: it started and ran $steps step(s)."
+            exit 0
+          fi
+          main_sha="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+          if [ "$SHA" != "$main_sha" ]; then
+            echo "Not retrying run $RUN_ID: $SHA is no longer main ($main_sha)."
+            exit 0
+          fi
+          attempts="$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+            --jq '[.workflow_runs[] | select(.name == "Fork Build Madeira")] | length')"
+          if [ "$attempts" -ge 8 ]; then
+            echo "Not retrying run $RUN_ID: $attempts Fork Build Madeira runs already for $SHA."
+            exit 0
+          fi
+          echo "Run $RUN_ID was cancelled with zero steps (runner capacity). Dispatching a retry ($attempts run(s) for $SHA so far)."
+          gh workflow run fork-build.yml --repo "$REPO" --ref main

@@ -1,0 +1,130 @@
+name: Fork Build Madeira
+
+# Personal fork build: reuses the expensive native artifacts published by the latest
+# successful willfaust/Madeira CI run, builds the app half with the Force iPhone rumble
+# patch on the Xcode 27 runner, publishes fork-v<version> and updates the personal
+# SideStore source on the sidestore branch.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: fork-build-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UPSTREAM_REPO: willfaust/Madeira
+  # Upstream's rpmalloc fix lives on camhoc/Madeira; every git call must rewrite it
+  # (same as upstream .github/workflows/build.yml).
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: url.https://github.com/camhoc/Madeira.git.insteadOf
+  GIT_CONFIG_VALUE_0: https://github.com/willfaust/rpmalloc.git
+
+jobs:
+  build:
+    name: build fork IPA and update SideStore source
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Work out the fork version
+        id: version
+        run: |
+          set -euo pipefail
+          upstream="$(grep -m1 'MARKETING_VERSION = ' app/Madeira.xcodeproj/project.pbxproj | sed -E 's/.*MARKETING_VERSION = "?([^";]+)"?;.*/\1/')"
+          upstream_build="$(grep -m1 'CURRENT_PROJECT_VERSION = ' app/Madeira.xcodeproj/project.pbxproj | sed -E 's/.*CURRENT_PROJECT_VERSION = ([0-9]+);.*/\1/')"
+          latest="$(gh api "repos/$REPO/releases?per_page=100" --paginate --jq '.[].tag_name' 2>/dev/null \
+            | grep -E '^fork-v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^fork-v//' | sort -V | tail -1 || true)"
+          python3 - "$upstream" "$upstream_build" "$latest" <<'PY'
+          import os, pathlib, re, sys
+          up, up_build, latest = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          def parse(s):
+              m = re.match(r'^(\d+)\.(\d+)\.(\d+)$', s or '')
+              return tuple(map(int, m.groups())) if m else None
+          u = parse(up)
+          if not u:
+              sys.exit('upstream MARKETING_VERSION %r is not X.Y.Z' % up)
+          l = parse(latest)
+          base = max(u, l or (0, 0, 0))
+          version = '%d.%d.%d' % (base[0], base[1], base[2] + 1)
+          build = max(up_build, base[1] * 100 + base[2] + 1)
+          p = pathlib.Path('app/Madeira.xcodeproj/project.pbxproj')
+          t = p.read_text()
+          t = re.sub(r'MARKETING_VERSION = "[^"]*";', 'MARKETING_VERSION = %s;' % version, t)
+          t = re.sub(r'MARKETING_VERSION = [^;]+;', 'MARKETING_VERSION = %s;' % version, t)
+          t = re.sub(r'CURRENT_PROJECT_VERSION = \d+;', 'CURRENT_PROJECT_VERSION = %d;' % build, t)
+          p.write_text(t)
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write('UPSTREAM_VERSION=%s\nFORK_VERSION=%s\nFORK_BUILD=%d\nTAG=fork-v%s\n'
+                      % (up, version, build, version))
+          print('upstream %s (build %s) -> fork %s (build %d)' % (up, up_build, version, build))
+          PY
+          grep -m4 -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' app/Madeira.xcodeproj/project.pbxproj || true
+
+      - name: SDK input key
+        id: sdk
+        run: bash tools/build/ci-input-key.sh
+
+      - name: Reuse upstream native artifacts
+        env:
+          MADEIRA_RUNTIME_SDK: ${{ steps.sdk.outputs.key }}
+        run: python3 tools/fork-fetch-upstream-artifacts.py "${{ steps.sdk.outputs.key }}"
+
+      - name: Build IPA
+        env:
+          MADEIRA_RUNTIME_SDK: ${{ steps.sdk.outputs.key }}
+          MADEIRA_RUNTIME_REUSE: '1'
+          MADEIRA_PLANNED_SDK: ${{ steps.sdk.outputs.key }}
+        run: tools/build-ipa.sh
+
+      - name: Name and verify the IPA
+        run: |
+          set -euo pipefail
+          src="$PWD/dist/Madeira.ipa"
+          test -s "$src"
+          mkdir -p dist/release
+          name="Madeira-$FORK_VERSION.ipa"
+          cp "$src" "dist/release/$name"
+          (cd dist/release && shasum -a 256 "$name" > "$name.sha256")
+          python3 tools/build/runtime-components.py ipa "dist/release/$name"
+          {
+            echo "IPA_NAME=$name"
+            echo "IPA_PATH=$PWD/dist/release/$name"
+            echo "SHA256=$(cut -d' ' -f1 "dist/release/$name.sha256")"
+            echo "SIZE=$(stat -f %z "dist/release/$name")"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish fork release
+        run: |
+          set -euo pipefail
+          notes="Personal fork of Madeira with Force iPhone rumble: player 1 game rumble plays on the iPhone Taptic Engine instead of a controller that reports haptics without motors (e.g. GameSir X5 Lite). Fork of https://github.com/willfaust/Madeira, commit ${GITHUB_SHA}. No game, firmware or key is included."
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" "$IPA_PATH.sha256" --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" "$IPA_PATH" "$IPA_PATH.sha256" --repo "$REPO" \
+              --title "Madeira $FORK_VERSION (sinesterrr fork)" --notes "$notes"
+          fi
+
+      - name: Update SideStore source
+        run: |
+          set -euo pipefail
+          python3 tools/fork-update-source.py --repo "$REPO" --version "$FORK_VERSION" --build "$FORK_BUILD" \
+            --tag "$TAG" --ipa "$IPA_PATH" --sha256 "$SHA256" --size "$SIZE"
