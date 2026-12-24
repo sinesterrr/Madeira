@@ -1,5 +1,10 @@
 name: Fork Sync Upstream
 
+# Merges willfaust/Madeira main into the fork and starts a fork build when the
+# merge brought something new.  Upstream conflicts are resolved in favor of the
+# fork (-X ours) so the Force iPhone rumble patch is kept; check the build if
+# upstream refactored PadOutput/GamepadInput/SettingsPages.
+
 on:
   schedule:
     - cron: '0 */6 * * *'
@@ -7,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: fork-sync-main
@@ -18,17 +24,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
+          persist-credentials: true
       - name: Merge willfaust/Madeira main into the fork
+        id: merge
         run: |
           set -euo pipefail
           git config user.name 'sinesterrr'
           git config user.email 'jainayush.2001@gmail.com'
-          git remote add upstream https://github.com/willfaust/Madeira.git
+          git remote add upstream https://github.com/willfaust/Madeira.git 2>/dev/null || true
           git fetch --no-tags upstream main
+          before="$(git rev-parse HEAD)"
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "Fork main already contains upstream/main"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git merge --no-edit -X ours upstream/main
+          after="$(git rev-parse HEAD)"
           git push origin main
+          echo "merged upstream main: $before -> $after"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Start fork build
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run fork-build.yml --repo "$GITHUB_REPOSITORY" --ref main
