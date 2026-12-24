@@ -128,3 +128,38 @@ jobs:
           set -euo pipefail
           python3 tools/fork-update-source.py --repo "$REPO" --version "$FORK_VERSION" --build "$FORK_BUILD" \
             --tag "$TAG" --ipa "$IPA_PATH" --sha256 "$SHA256" --size "$SIZE"
+
+      - name: Refresh combined SideStore source
+        env:
+          SIDESTORE_DEPLOY_KEY: ${{ secrets.SIDESTORE_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIDESTORE_DEPLOY_KEY:-}" ]; then
+            echo "SIDESTORE_DEPLOY_KEY not set; skipping combined source refresh"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/sidestore-ssh"
+          chmod 700 "$RUNNER_TEMP/sidestore-ssh"
+          printf '%s\n' "$SIDESTORE_DEPLOY_KEY" > "$RUNNER_TEMP/sidestore-ssh/deploy_key"
+          chmod 600 "$RUNNER_TEMP/sidestore-ssh/deploy_key"
+          ssh-keyscan github.com > "$RUNNER_TEMP/sidestore-ssh/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/sidestore-ssh/deploy_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/sidestore-ssh/known_hosts"
+          git clone --depth 1 git@github.com:sinesterrr/sidestore.git "$RUNNER_TEMP/combined-source"
+          cd "$RUNNER_TEMP/combined-source"
+          python3 merge_sources.py
+          if git diff --quiet -- apps.json; then
+            echo "combined source already current"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add apps.json
+          git commit -m 'chore: refresh fork releases'
+          for try in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "Refreshed combined SideStore source"
+              exit 0
+            fi
+            git pull --rebase origin main
+          done
+          exit 1

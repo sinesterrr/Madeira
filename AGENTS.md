@@ -249,17 +249,21 @@ builds only the app stage:
   (later updated with the English history above; docs commits use `[skip ci]` so they do
   not start another build).
 - Created combined personal SideStore source repo `sinesterrr/sidestore` at
-  `/home/ubuntu/IOS/sidestore` (`apps.json`, `README.md`,
+  `/home/ubuntu/IOS/sidestore` (`apps.json`, `merge_sources.py`, `README.md`,
   `.github/workflows/update.yml`); it merges both fork `sidestore` branches every 5
-  minutes.  Initial manual workflow dispatch passed.  Later changed app names to plain
+  minutes and is also refreshed directly by both fork build workflows via a
+  `SIDESTORE_DEPLOY_KEY` deploy key.  Initial manual workflow dispatch passed.  Later changed app names to plain
   `iBuilder`/`Madeira`, moved fork + upstream-version details into descriptions, and hid
   entries with no version so SideStore never shows an entry without a download URL.
   Fixed both fork retry workflows to allow the queued run SHA to be an ancestor of current
   `main` after `[skip ci]` doc commits.  Add only
   `https://raw.githubusercontent.com/sinesterrr/sidestore/main/apps.json` in SideStore.
-- Current state at 2026-12-24 18:28 UTC: no fork IPA release or SideStore version entry
-  yet.  `Fork Build Madeira` run `51643363165` (head `ebacc27`) is queued on `xcode-27`
-  due GitHub-hosted macOS capacity; retry workflow is active.  Local Python tooling
-  (`fork-fetch-upstream-artifacts.py`, `fork-update-source.py`) passes `py_compile`;
-  `tests/host/check-pad-output.py` passes.  Check Actions/releases for latest status and
-  update this history when a release/build changes fork state.
+- Current state: **Madeira fork release `fork-v0.3.5` published 2026-12-24 19:36 UTC**:
+  `Madeira-0.3.5.ipa` (~276.7 MB) + `.sha256`; build run `51647933404` succeeded (~31 min
+  after runner acquisition at 19:04:58 UTC).  Fork `sidestore` branch has Madeira `0.3.5`
+  (buildVersion `305`) with download URL; combined source shows both iBuilder `0.2.8` and
+  Madeira `0.3.5`.  iBuilder `0.2.8` was confirmed working on-device by the owner.
+  The central GitHub cron schedule did not fire promptly after creation, so direct
+  combined-source refresh from fork build workflows (deploy key + `SIDESTORE_DEPLOY_KEY`
+  secret + `merge_sources.py`) was added; cron remains fallback.  Local
+  `tests/host/check-pad-output.py` passes; Python tooling passes `py_compile`.
