@@ -1,0 +1,36 @@
+{
+  "name": "Madeira (sinesterrr fork)",
+  "identifier": "com.sinesterrr.madeira.source",
+  "subtitle": "Windows PC games on iPhone + forced iPhone rumble",
+  "description": "Personal fork of Madeira (github.com/willfaust/Madeira) with the Force iPhone rumble option: player 1 game rumble plays on the iPhone Taptic Engine instead of a controller that reports haptics without vibration motors. The app contains no game or Windows runtime; use it only with your own games.",
+  "sourceURL": "https://raw.githubusercontent.com/sinesterrr/Madeira/sidestore/apps.json",
+  "iconURL": "https://raw.githubusercontent.com/sinesterrr/Madeira/main/app/Madeira/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+  "website": "https://github.com/sinesterrr/Madeira",
+  "tintColor": "#A84B2F",
+  "apps": [
+    {
+      "name": "Madeira Fork",
+      "bundleIdentifier": "com.willfaust.madeora",
+      "developerName": "sinesterrr (fork of willfaust)",
+      "subtitle": "Madeira + force iPhone rumble",
+      "localizedDescription": "Personal fork of Madeira with a Force iPhone rumble setting: player 1 game rumble plays on the iPhone Taptic Engine instead of a controller that reports haptics but has no vibration motors (e.g. GameSir X5 Lite).\n\nMadeira runs Windows PC games on an iPhone with no jailbreak, using FEX-Emu, Wine and DXMT. Requires iOS 26 or later and JIT.\n\nNo game, firmware or key is included or downloaded. Fork of github.com/willfaust/Madeira.",
+      "iconURL": "https://raw.githubusercontent.com/sinesterrr/Madeira/main/app/Madeira/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#A84B2F",
+      "category": "games",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.developer.kernel.extended-virtual-addressing",
+          "com.apple.developer.kernel.increased-memory-limit",
+          "com.apple.security.cs.allow-jit",
+          "get-task-allow"
+        ],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "Madeira uses Bluetooth to read the side buttons of a Logitech mouse, so games see them held down.",
+          "NSLocalNetworkUsageDescription": "Madeira uses the local network to pair with this device for JIT, without a computer, and to download Steam games from a PC on this network."
+        }
+      }
+    }
+  ],
+  "news": []
+}
