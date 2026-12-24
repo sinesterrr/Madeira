@@ -9,11 +9,11 @@
   "tintColor": "#A84B2F",
   "apps": [
     {
-      "name": "Madeira Fork",
+      "name": "Madeira",
       "bundleIdentifier": "com.willfaust.madeora",
       "developerName": "sinesterrr (fork of willfaust)",
-      "subtitle": "Madeira + force iPhone rumble",
-      "localizedDescription": "Personal fork of Madeira with a Force iPhone rumble setting: player 1 game rumble plays on the iPhone Taptic Engine instead of a controller that reports haptics but has no vibration motors (e.g. GameSir X5 Lite).\n\nMadeira runs Windows PC games on an iPhone with no jailbreak, using FEX-Emu, Wine and DXMT. Requires iOS 26 or later and JIT.\n\nNo game, firmware or key is included or downloaded. Fork of github.com/willfaust/Madeira.",
+      "subtitle": "Windows PC games on iPhone",
+      "localizedDescription": "Personal fork of Madeira by sinesterrr with the Force iPhone rumble option: player 1 game rumble plays on the iPhone Taptic Engine instead of a controller that reports haptics but has no vibration motors (e.g. GameSir X5 Lite).\n\nBased on upstream Madeira v0.3.4.\n\nMadeira runs Windows PC games on an iPhone with no jailbreak, using FEX-Emu, Wine and DXMT. Requires iOS 26 or later and JIT.\n\nNo game, firmware or key is included or downloaded. Fork of github.com/willfaust/Madeira.",
       "iconURL": "https://raw.githubusercontent.com/sinesterrr/Madeira/main/app/Madeira/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
       "tintColor": "#A84B2F",
       "category": "games",
