@@ -38,15 +38,22 @@ jobs:
             exit 0
           fi
           main_sha="$(gh api "repos/$REPO/commits/main" --jq .sha)"
-          if [ "$SHA" != "$main_sha" ]; then
-            echo "Not retrying run $RUN_ID: $SHA is no longer main ($main_sha)."
+          compare="$(gh api "repos/$REPO/compare/$SHA...$main_sha" --jq .status)"
+          if [ "$compare" != "identical" ] && [ "$compare" != "ahead" ]; then
+            echo "Not retrying run $RUN_ID: $SHA is not main and not an ancestor of main ($main_sha, compare=$compare)."
             exit 0
           fi
-          attempts="$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+          active="$(gh api "repos/$REPO/actions/runs?head_sha=$main_sha&per_page=100" \
+            --jq '[.workflow_runs[] | select(.name == "Fork Build Madeira" and .status != "completed")] | length')"
+          if [ "$active" -ne 0 ]; then
+            echo "Not retrying run $RUN_ID: $active Fork Build Madeira run(s) already active for main $main_sha."
+            exit 0
+          fi
+          attempts="$(gh api "repos/$REPO/actions/runs?head_sha=$main_sha&per_page=100" \
             --jq '[.workflow_runs[] | select(.name == "Fork Build Madeira")] | length')"
           if [ "$attempts" -ge 8 ]; then
-            echo "Not retrying run $RUN_ID: $attempts Fork Build Madeira runs already for $SHA."
+            echo "Not retrying run $RUN_ID: $attempts Fork Build Madeira runs already for main $main_sha."
             exit 0
           fi
-          echo "Run $RUN_ID did not start (runner capacity). Dispatching a retry ($attempts run(s) for $SHA so far)."
+          echo "Run $RUN_ID did not start (runner capacity). Dispatching a retry for main $main_sha ($attempts run(s) so far)."
           gh workflow run fork-build.yml --repo "$REPO" --ref main
