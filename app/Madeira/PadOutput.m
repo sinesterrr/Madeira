@@ -750,7 +750,8 @@ void madeira_pad_output_configure(int xinput, int hid)
         winios_pad_output_set_notify(g_xinput || g_hid ? pad_output_notify : NULL);
         fprintf(stderr, "[hidpad-out] ml2106 session output: xinput-rumble=%d hid=%d force-phone-rumble=%d\n",
                 g_xinput, g_hid, g_force_phone_rumble);
-        if (!g_xinput && !g_hid)
+        g_phone_failures = 0;
+        if (!g_xinput && !g_hid) {
             for (i = 0; i < PAD_SLOTS; i++) [g_rumble[i] stop];
             phone_drop();
         }
