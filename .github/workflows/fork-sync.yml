@@ -7,7 +7,7 @@ name: Fork Sync Upstream
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,8 @@ jobs:
           persist-credentials: true
       - name: Merge willfaust/Madeira main into the fork
         id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name 'sinesterrr'
@@ -38,7 +40,23 @@ jobs:
           before="$(git rev-parse HEAD)"
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "Fork main already contains upstream/main"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            latest_status="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow fork-build.yml --limit 1 --json status --jq '.[0].status // ""')"
+            latest_conclusion="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow fork-build.yml --limit 1 --json conclusion --jq '.[0].conclusion // ""')"
+            case "$latest_status" in
+              queued|in_progress|pending|waiting|requested)
+                echo "Fork Build already active ($latest_status)"
+                echo "changed=false" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                if [ "$latest_conclusion" = "cancelled" ]; then
+                  echo "Latest Fork Build was cancelled; queueing a replacement"
+                  echo "changed=true" >> "$GITHUB_OUTPUT"
+                else
+                  echo "No new upstream commits; latest build was ${latest_conclusion:-absent}"
+                  echo "changed=false" >> "$GITHUB_OUTPUT"
+                fi
+                ;;
+            esac
             exit 0
           fi
           git merge --no-edit -X ours upstream/main
