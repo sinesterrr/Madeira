@@ -63,6 +63,59 @@ pads keep normal controller haptics.  It is a global setting, not a per-game Gam
     `initAndReturnError:`, and `g_force_phone_rumble` in `PadOutput.m`.  Run it after
     touching the pad output or settings wiring.
 
+## Fork feature: Hydra tab
+
+A separate, self-contained Hydra store tab lives in `app/Madeira/SwiftHydra/`.  It is kept
+out of upstream's Stores, Settings, Downloads and config-catalog files so upstream syncs
+only conflict on the tab hook and the Xcode project.
+
+- `app/Madeira/SwiftHydra/HydraModels.swift`: settings (`UserDefaults` key
+  `madeira.hydra.downloadWorkers`, default 8, range 1-32), TorBox Keychain item
+  (`madeira.hydra.torbox`), store paths (`Application Support/Madeira/hydra/` with
+  `downloads` excluded from backup; games under `drive_c/Hydra`; staging under
+  `drive_c/.hydra-import`), source/feed/import/download models, title normalisation and
+  archive/split-part name helpers.
+- `app/Madeira/SwiftHydra/HydraService.swift`: Hydra catalogue metadata (public
+  `api.hydralauncher.gg` `/catalogue/search`, `/games/{shop}/{id}/assets` and
+  `/shop-details`) and the TorBox API client (`/user/me`, cache-first magnet check via
+  `/torrents/createtorrent` with `add_only_if_cached=true`, `/torrents/mylist`,
+  `/torrents/requestdl`).  An uncached magnet is never added to the TorBox account.
+- `app/Madeira/SwiftHydra/HydraArchive.swift`: archive extraction. Zip/7z without a
+  password use `ItchArchive` first; libarchive (loaded at run time like `ModRar`) handles
+  rar/7z/tar/passwords/split volumes; path traversal, symlinks and duplicate names are
+  rejected.  `filePassword` from the feed is passed through.
+- `app/Madeira/SwiftHydra/HydraTransport.swift`: streaming HTTP Range downloader. Direct
+  (non-torrent) links use the configured worker count (parallel Range segments when
+  supported and at least 2 MB, otherwise one stream); TorBox files use one stream per
+  file.  Writes go straight to disk; no whole archive is held in memory.
+- `app/Madeira/SwiftHydra/HydraDownloader.swift`: one-job-at-a-time queue. Resolves a
+  download as: TorBox cached torrent first (when a token is connected and the feed entry
+  has a magnet), else direct links from `uris`/`uriGroups`.  Downloads to a temporary job
+  folder, extracts/moves loose files into staging, requires at least one `.exe/.bat/.cmd`,
+  removes the temp archive/folder, flattens one top-level folder, moves the game into
+  `drive_c/Hydra/<unique title>`, records a pending import, and opens the manual program
+  picker.  Cancel/failure/startup sweep delete temp and staging folders; nothing is left
+  behind after a successful extraction.
+- `app/Madeira/SwiftHydra/HydraStore.swift`: source list/JSON feed cache (ETag, 64 MB max),
+  small metadata cache (max 1500 entries), TorBox connection state, and imports.  Picking
+  an exe calls `ExecutableBrowser` -> `LibraryModel.inspect`, fetches/caches the cover via
+  `LibraryModel.storeCover`/`placeStoreCover`, saves a normal `LibraryEntry` with the feed's
+  `defaultCommandArgs`; the game then appears in the normal Library/Other games.  Pending
+  imports survive in `imports.json` until a program is chosen or the pending folder is
+  discarded.
+- `app/Madeira/SwiftHydra/HydraViews.swift`: the Hydra tab (discover grid, search, active
+  downloads, pending imports), the game detail sheet with version rows, the manual program
+  picker (`ExecutableBrowser`) and the in-tab settings sheet (TorBox token, download
+  workers, Hydra source links).
+- Shared hooks only: `app/Madeira/NewLook.swift` (`NewLookTab.hydra`, title `Hydra`,
+  symbol `shippingbox`, step ring) and `app/Madeira/Library.swift` (`hydraPath`, explicit
+  iOS 18 `Tab`, `.hydra` stack branch and path case); `app/Madeira.xcodeproj/project.pbxproj`
+  registers the seven files in the Madeira target Sources phase.  No changes to
+  `SettingsPages.swift`, `NewLookStore`, `ConfigCatalog.generated.swift`,
+  `Localizable.xcstrings`, or other upstream store files.  New UI strings are English
+  literals for now; `check-translations.py` lists them as untranslated notes (the fork's
+  catalog check was already failing upstream baseline).
+
 ## Config and build facts
 
 - `madeira.cfg` `env.NAME=value` lines are exported for Wine; per-game env lines arrive via
@@ -267,3 +320,11 @@ builds only the app stage:
   combined-source refresh from fork build workflows (deploy key + `SIDESTORE_DEPLOY_KEY`
   secret + `merge_sources.py`) was added; cron remains fallback.  Local
   `tests/host/check-pad-output.py` passes; Python tooling passes `py_compile`.
+
+- Hydra tab feature added in `app/Madeira/SwiftHydra/` with only `NewLook.swift`,
+  `Library.swift` and `project.pbxproj` touched upstream-side.  Sources + TorBox token are
+  configured inside the Hydra tab; TorBox is checked cache-first for magnets and uncached
+  entries fall back to direct mobile downloads; direct downloads use the 1-32 worker
+  setting; archives (zip/7z/rar/tar) are extracted and deleted with temp/staging cleanup;
+  the player picks the `.exe` manually in `ExecutableBrowser`, then the game joins the
+  normal Library.

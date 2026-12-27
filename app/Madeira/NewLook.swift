@@ -264,10 +264,11 @@ struct NewLookBackground: View {
 // MARK: - Tabs
 
 enum NewLookTab: Int, CaseIterable {
-    case library, stores, downloads, settings, search
+    case library, hydra, stores, downloads, settings, search
     var title: String {
         switch self {
         case .library: return L("Library")
+        case .hydra: return "Hydra"
         // (run-badge-grid) The tab's label is "Store" with the grid Library; its page is the same.
         case .stores: return GridLibrary.enabled ? L("Store") : L("Stores")
         case .downloads: return L("Downloads")
@@ -278,6 +279,7 @@ enum NewLookTab: Int, CaseIterable {
     var symbol: String {
         switch self {
         case .library: return "square.grid.2x2"
+        case .hydra: return "shippingbox"
         case .stores: return "bag"
         case .downloads: return "arrow.down.circle"
         case .settings: return "gearshape"
@@ -286,7 +288,7 @@ enum NewLookTab: Int, CaseIterable {
     }
     /// LB and RB go round the four tabs (Search is Y).
     func step(_ by: Int) -> NewLookTab {
-        let ring: [NewLookTab] = [.library, .stores, .downloads, .settings]
+        let ring: [NewLookTab] = [.library, .hydra, .stores, .downloads, .settings]
         let index = ring.firstIndex(of: self) ?? 0
         return ring[(index + by + ring.count) % ring.count]
     }

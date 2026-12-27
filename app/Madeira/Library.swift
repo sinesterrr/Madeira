@@ -3673,6 +3673,7 @@ struct LibraryView: View {
     /// and a Settings page are pushed inside their tab, so Back and the edge swipe work, the tab
     /// bar stays, and every tab keeps its own place (ux-review-0044 #1, #2).
     @State private var libraryPath = NavigationPath()
+    @State private var hydraPath = NavigationPath()
     @State private var storesPath = NavigationPath()
     @State private var downloadsPath = NavigationPath()
     @State private var settingsPath = NavigationPath()
@@ -8816,6 +8817,7 @@ extension LibraryView {
         if #available(iOS 18.0, *) {
             TabView(selection: lookSelection) {
                 Tab(NewLookTab.library.title, systemImage: NewLookTab.library.symbol, value: NewLookTab.library) { lookStack(.library) }
+                Tab(NewLookTab.hydra.title, systemImage: NewLookTab.hydra.symbol, value: NewLookTab.hydra) { lookStack(.hydra) }
                 Tab(NewLookTab.stores.title, systemImage: NewLookTab.stores.symbol, value: NewLookTab.stores) { lookStack(.stores) }
                 Tab(NewLookTab.downloads.title, systemImage: NewLookTab.downloads.symbol, value: NewLookTab.downloads) { lookStack(.downloads) }
                     .badge(lookDownloads.badge.map { Text(verbatim: $0) })
@@ -8860,6 +8862,11 @@ extension LibraryView {
                         }
                     }
                     .navigationDestination(for: NewLookRoute.self) { lookRoute($0) }
+                }
+            case .hydra:
+                NavigationStack(path: $hydraPath) {
+                    HydraRootView()
+                        .modifier(NewLookTabRoot(title: item.title))
                 }
             case .stores:
                 NavigationStack(path: $storesPath) {
@@ -8951,6 +8958,7 @@ extension LibraryView {
     private func lookPath(_ item: NewLookTab) -> Binding<NavigationPath> {
         switch item {
         case .library: $libraryPath
+        case .hydra: $hydraPath
         case .stores: $storesPath
         case .downloads: $downloadsPath
         case .settings: $settingsPath

@@ -24,6 +24,13 @@
 		A1000540 /* ConfigCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000540 /* ConfigCatalog.swift */; };
 		A1000541 /* ConfigCatalog.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000541 /* ConfigCatalog.generated.swift */; };
 		A1000531 /* SteamGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000531 /* SteamGames.swift */; };
+		A1D0A0010000000000000000 /* SwiftHydra/HydraModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0010000000000000000 /* HydraModels.swift */; };
+		A1D0A0020000000000000000 /* SwiftHydra/HydraService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0020000000000000000 /* HydraService.swift */; };
+		A1D0A0030000000000000000 /* SwiftHydra/HydraArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0030000000000000000 /* HydraArchive.swift */; };
+		A1D0A0040000000000000000 /* SwiftHydra/HydraTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0040000000000000000 /* HydraTransport.swift */; };
+		A1D0A0050000000000000000 /* SwiftHydra/HydraStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0050000000000000000 /* HydraStore.swift */; };
+		A1D0A0060000000000000000 /* SwiftHydra/HydraDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0060000000000000000 /* HydraDownloader.swift */; };
+		A1D0A0070000000000000000 /* SwiftHydra/HydraViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0070000000000000000 /* HydraViews.swift */; };
 		A1007B02 /* SwiftItch/ItchAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B02 /* ItchAPI.swift */; };
 		A1007B03 /* SwiftItch/ItchArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B03 /* ItchArchive.swift */; };
 		A1007B30 /* SwiftItch/itch_7z.c in Sources */ = {isa = PBXBuildFile; fileRef = A2007B30 /* itch_7z.c */; };
@@ -413,6 +420,13 @@
 		A2000540 /* ConfigCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ConfigCatalog.swift"; sourceTree = "<group>"; };
 		A2000541 /* ConfigCatalog.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ConfigCatalog.generated.swift"; sourceTree = "<group>"; };
 		A2000531 /* SteamGames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SteamGames.swift"; sourceTree = "<group>"; };
+		A2D0A0010000000000000000 /* HydraModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraModels.swift"; sourceTree = "<group>"; };
+		A2D0A0020000000000000000 /* HydraService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraService.swift"; sourceTree = "<group>"; };
+		A2D0A0030000000000000000 /* HydraArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraArchive.swift"; sourceTree = "<group>"; };
+		A2D0A0040000000000000000 /* HydraTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraTransport.swift"; sourceTree = "<group>"; };
+		A2D0A0050000000000000000 /* HydraStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraStore.swift"; sourceTree = "<group>"; };
+		A2D0A0060000000000000000 /* HydraDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraDownloader.swift"; sourceTree = "<group>"; };
+		A2D0A0070000000000000000 /* HydraViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraViews.swift"; sourceTree = "<group>"; };
 		A2007B02 /* ItchAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftItch/ItchAPI.swift"; sourceTree = "<group>"; };
 		A2007B03 /* ItchArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftItch/ItchArchive.swift"; sourceTree = "<group>"; };
 		A2007B30 /* itch_7z.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftItch/itch_7z.c"; sourceTree = "<group>"; };
@@ -845,6 +859,13 @@
 				A2000540 /* ConfigCatalog.swift */,
 				A2000541 /* ConfigCatalog.generated.swift */,
 				A2000531 /* SteamGames.swift */,
+				A2D0A0010000000000000000 /* HydraModels.swift */,
+				A2D0A0020000000000000000 /* HydraService.swift */,
+				A2D0A0030000000000000000 /* HydraArchive.swift */,
+				A2D0A0040000000000000000 /* HydraTransport.swift */,
+				A2D0A0050000000000000000 /* HydraStore.swift */,
+				A2D0A0060000000000000000 /* HydraDownloader.swift */,
+				A2D0A0070000000000000000 /* HydraViews.swift */,
 				A2007B02 /* ItchAPI.swift */,
 				A2007B03 /* ItchArchive.swift */,
 				A2007B30 /* itch_7z.c */,
@@ -1474,6 +1495,13 @@
 				A1000540 /* ConfigCatalog.swift in Sources */,
 				A1000541 /* ConfigCatalog.generated.swift in Sources */,
 				A1000531 /* SteamGames.swift in Sources */,
+				A1D0A0010000000000000000 /* SwiftHydra/HydraModels.swift in Sources */,
+				A1D0A0020000000000000000 /* SwiftHydra/HydraService.swift in Sources */,
+				A1D0A0030000000000000000 /* SwiftHydra/HydraArchive.swift in Sources */,
+				A1D0A0040000000000000000 /* SwiftHydra/HydraTransport.swift in Sources */,
+				A1D0A0050000000000000000 /* SwiftHydra/HydraStore.swift in Sources */,
+				A1D0A0060000000000000000 /* SwiftHydra/HydraDownloader.swift in Sources */,
+				A1D0A0070000000000000000 /* SwiftHydra/HydraViews.swift in Sources */,
 				A1007B02 /* SwiftItch/ItchAPI.swift in Sources */,
 				A1007B03 /* SwiftItch/ItchArchive.swift in Sources */,
 				A1007B30 /* SwiftItch/itch_7z.c in Sources */,
