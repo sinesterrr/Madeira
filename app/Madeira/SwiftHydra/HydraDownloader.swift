@@ -204,6 +204,72 @@ enum HydraHosterResolver {
         URL(string: raw).map { kind(for: $0) != nil } ?? false
     }
 
+    static func displayName(for url: URL) -> String {
+        guard let rawHost = url.host?.lowercased() else { return "Hoster" }
+        let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+        func matches(_ domain: String) -> Bool { host == domain || host.hasSuffix("." + domain) }
+        if matches("datanodes.to") { return "DataNodes" }
+        if matches("vikingfile.com") || matches("vik1ngfile.site") || matches("vikingf1le.us.to") { return "VikingFile" }
+        if matches("gofile.io") { return "GoFile" }
+        if matches("1fichier.com") { return "1Fichier" }
+        if matches("bzzhr.to") || matches("bzzhr.co") || matches("buzzheavier.com") { return "Buzzheavier" }
+        if matches("pixeldrain.com") || matches("pixeldrain.dev") { return "PixelDrain" }
+        if matches("filekeeper.net") { return "FileKeeper" }
+        if matches("megadb.net") || matches("megadb.xyz") { return "MegaDB" }
+        if matches("fileditchfiles.st") || matches("fileditch.com") { return "FileDitch" }
+        return host
+    }
+
+    static func linkKind(for raw: String) -> HydraDownloadLinkKind {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("magnet:") { return .torrent }
+        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return .link
+        }
+        if let hosterKind = kind(for: url) {
+            switch hosterKind {
+            case .unsupported(let name): return .hoster(name)
+            default: return .hoster(displayName(for: url))
+            }
+        }
+        if url.pathExtension.lowercased() == "torrent" { return .torrentFile }
+        return .directFile
+    }
+
+    static func linkRoute(for raw: String) -> HydraDownloadRoute {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("magnet:") { return .torBoxTorrent }
+        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return .unsupported
+        }
+        if let hosterKind = kind(for: url) {
+            switch hosterKind {
+            case .torBox: return .torBoxWeb
+            case .fileKeeper, .megaDB: return .directPhone
+            case .unsupported: return .unsupported
+            }
+        }
+        if url.pathExtension.lowercased() == "torrent" { return .unsupported }
+        return .directPhone
+    }
+
+    static func addressLabel(for raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("magnet:") {
+            if let range = value.range(of: "urn:btih:", options: .caseInsensitive) {
+                let hash = value[range.upperBound...].prefix(12)
+                return "magnet:?xt=urn:btih:\(hash)…"
+            }
+            return String(value.prefix(48))
+        }
+        if let url = URL(string: value), let host = url.host {
+            let last = url.lastPathComponent
+            if last.isEmpty || last == "/" { return host }
+            return host + "/" + String(last.prefix(28))
+        }
+        return String(value.prefix(56))
+    }
+
     static func resolveLocal(url: URL, onStatus: @escaping (String) -> Void) async throws -> URL {
         switch kind(for: url) {
         case .fileKeeper:
@@ -332,52 +398,105 @@ final class HydraDownloadCenter: ObservableObject {
     static let shared = HydraDownloadCenter()
 
     @Published private(set) var jobs: [HydraDownloadJob] = []
+    private let background = SteamDownloadBackground(source: "Hydra", suffix: "hydra")
     private var queue: [UUID] = []
     private var activeID: UUID?
     private var activeTask: Task<Void, Never>?
+    private var backgroundPaused = false
 
-    private init() {}
+    private init() {
+        background.attach(
+            active: { [weak self] in
+                guard let self else { return false }
+                return self.jobs.contains { job in
+                    job.state == .queued || job.state == .checking || job.state == .downloading || job.state == .extracting
+                }
+            },
+            pause: { [weak self] in self?.pauseForBackground() },
+            resume: { [weak self] in self?.resumeAfterBackground() }
+        )
+    }
 
     func job(for gameID: String) -> HydraDownloadJob? {
         jobs.first(where: { $0.gameID == gameID && $0.state != .failed })
             ?? jobs.first(where: { $0.gameID == gameID })
     }
 
-    func enqueue(gameID: String, title: String, download: HydraFeedDownload) {
+    func enqueue(gameID: String, title: String, download: HydraFeedDownload, link: HydraDownloadLink? = nil) {
         let store = HydraStore.shared
         if jobs.contains(where: { $0.gameID == gameID && $0.state != .failed }) { return }
         if store.isInstalled(gameID) { return }
-        var job = HydraDownloadJob(gameID: gameID, title: title, sourceName: download.sourceName, download: download)
+        let chosenLink = link ?? download.links.first(where: { $0.route.isSupported }) ?? download.links.first
+        let selectedDownload = chosenLink.map { download.narrowed(to: $0) } ?? download
+        var job = HydraDownloadJob(gameID: gameID, title: title, sourceName: download.sourceName, download: selectedDownload)
+        job.link = chosenLink
         job.state = .queued
         jobs.append(job)
         queue.append(job.id)
-        HydraLog.event("queued: \(download.sourceName) size=\(download.fileSize)")
+        HydraLog.event("queued: \(download.sourceName) link=\(chosenLink?.kind.label ?? "version")")
+        pump()
+    }
+
+    func pause(_ id: UUID) {
+        pause(id, automatic: false)
+    }
+
+    private func pause(_ id: UUID, automatic: Bool) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        let current = jobs[index]
+        guard current.state == .queued || current.state == .checking || current.state == .downloading else { return }
+        if current.state == .queued {
+            queue.removeAll(where: { $0 == id })
+            jobs[index].state = .paused
+            jobs[index].pausedByBackground = automatic
+            jobs[index].message = "Paused"
+            return
+        }
+        jobs[index].state = .paused
+        jobs[index].pausedByBackground = automatic
+        jobs[index].message = "Paused"
+        if current.state == .downloading { jobs[index].resumeAvailable = true }
+        if activeID == id { activeTask?.cancel() }
+    }
+
+    func resume(_ id: UUID) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].state == .paused else { return }
+        jobs[index].state = .queued
+        jobs[index].pausedByBackground = false
+        jobs[index].message = "Waiting its turn"
+        if !queue.contains(id) { queue.append(id) }
+        pump()
+    }
+
+    private func pauseForBackground() {
+        backgroundPaused = true
+        let ids = jobs.filter { $0.state == .queued || $0.state == .checking || $0.state == .downloading }.map(\.id)
+        for id in ids { pause(id, automatic: true) }
+    }
+
+    private func resumeAfterBackground() {
+        backgroundPaused = false
+        let ids = jobs.filter { $0.state == .paused && $0.pausedByBackground }.map(\.id)
+        for id in ids { resume(id) }
         pump()
     }
 
     func cancel(_ id: UUID) {
-        if queue.contains(id) {
-            queue.removeAll(where: { $0 == id })
-            jobs.removeAll(where: { $0.id == id })
+        queue.removeAll(where: { $0 == id })
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else {
             Self.cleanup(id)
             return
         }
-        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        jobs.remove(at: index)
         if activeID == id {
-            // Let the running task observe cancellation and remove its partial files.
             activeTask?.cancel()
-            jobs.remove(at: index)
         } else {
-            jobs.remove(at: index)
             Self.cleanup(id)
         }
     }
 
     func remove(_ id: UUID) {
-        if activeID == id { cancel(id); return }
-        queue.removeAll(where: { $0 == id })
-        jobs.removeAll(where: { $0.id == id })
-        Self.cleanup(id)
+        cancel(id)
     }
 
     private func update(_ id: UUID, _ change: (inout HydraDownloadJob) -> Void) {
@@ -385,14 +504,25 @@ final class HydraDownloadCenter: ObservableObject {
         var copy = jobs[index]
         change(&copy)
         jobs[index] = copy
+        if id == activeID, copy.state == .downloading {
+            background.progress(doneBytes: UInt64(max(0, copy.doneBytes)), totalBytes: UInt64(max(1, copy.totalBytes)))
+        }
     }
 
     private func pump() {
-        guard activeTask == nil, !queue.isEmpty else { return }
-        let id = queue.removeFirst()
-        guard jobs.contains(where: { $0.id == id }) else { pump(); return }
+        guard !backgroundPaused, activeTask == nil, !queue.isEmpty else { return }
+        var nextID: UUID?
+        while !queue.isEmpty {
+            let candidate = queue.removeFirst()
+            if let job = jobs.first(where: { $0.id == candidate }), job.state == .queued {
+                nextID = candidate
+                break
+            }
+        }
+        guard let id = nextID, let job = jobs.first(where: { $0.id == id }) else { return }
         activeID = id
         update(id) { $0.state = .checking; $0.message = "Checking links…" }
+        background.downloadStarted(appID: 0, name: job.title)
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.run(id)
@@ -400,30 +530,45 @@ final class HydraDownloadCenter: ObservableObject {
     }
 
     private func run(_ id: UUID) async {
-        defer {
-            activeID = nil
-            activeTask = nil
-            pump()
-        }
+        let title = jobs.first(where: { $0.id == id })?.title ?? "Hydra download"
+        var outcome: SteamDownloadBackground.Outcome = .failed("Download stopped.")
         do {
             try await perform(id)
+            outcome = .completed
         } catch is CancellationError {
-            Self.cleanup(id)
-            HydraLog.event("download cancelled")
-        } catch {
-            if Task.isCancelled {
+            if let current = jobs.first(where: { $0.id == id }), current.state == .paused {
+                outcome = .paused
+                HydraLog.event("download paused")
+            } else {
                 Self.cleanup(id)
+                outcome = .paused
                 HydraLog.event("download cancelled")
-                return
             }
-            Self.cleanup(id)
-            update(id) {
-                $0.state = .failed
-                $0.message = error.localizedDescription
+        } catch {
+            if let current = jobs.first(where: { $0.id == id }), current.state == .paused {
+                outcome = .paused
+                HydraLog.event("download paused")
+            } else if Task.isCancelled || jobs.first(where: { $0.id == id }) == nil || (error as? URLError)?.code == .cancelled {
+                Self.cleanup(id)
+                outcome = .paused
+                HydraLog.event("download cancelled")
+            } else {
+                Self.cleanup(id)
+                let message = error.localizedDescription
+                update(id) {
+                    $0.state = .failed
+                    $0.message = message
+                }
+                outcome = .failed(message)
+                let reason = (error as? HydraError)?.errorDescription ?? message
+                HydraLog.event("download failed: \(String(reason.prefix(100)))")
             }
-            let reason = (error as? HydraError)?.errorDescription ?? error.localizedDescription
-            HydraLog.event("download failed: \(String(reason.prefix(100)))")
         }
+        activeID = nil
+        activeTask = nil
+        let queueEmpty = !jobs.contains(where: { $0.state == .queued })
+        background.downloadEnded(appID: 0, name: title, outcome: outcome, queueEmpty: queueEmpty)
+        pump()
     }
 
     private static func cleanup(_ id: UUID) {
@@ -447,13 +592,14 @@ final class HydraDownloadCenter: ObservableObject {
         HydraStoreFiles.prepare()
         let temp = HydraStoreFiles.jobTemp(id)
         let staging = HydraStoreFiles.jobStaging(id)
-        try? fm.removeItem(at: temp)
+        let resuming = job.resumeAvailable
+        if !resuming { try? fm.removeItem(at: temp) }
         try? fm.removeItem(at: staging)
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         try fm.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         // Resolve source: TorBox cache first for a torrent/magnet, else direct.
-        update(id) { $0.state = .checking; $0.message = "Checking TorBox cache…" }
+        update(id) { $0.state = .checking; $0.message = "Checking links…" }
         var plan: HydraResolvedPlan?
         let token = HydraTorBoxKeyStore.load()
         if let token, !job.download.magnets.isEmpty {
@@ -546,6 +692,7 @@ final class HydraDownloadCenter: ObservableObject {
         }
         let client = HydraTorBoxClient(token: HydraTorBoxKeyStore.load() ?? "")
         let started = Date()
+        let resuming = job.resumeAvailable
         var completed: Int64 = 0
         for (index, file) in manifest.files.enumerated() {
             try Task.checkCancellation()
@@ -562,7 +709,7 @@ final class HydraDownloadCenter: ObservableObject {
             let destination = temp.appendingPathComponent(relative)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let base = completed
-            try await HydraHTTP.download(url: link, to: destination, workers: 1, expectedSize: file.size) { done, _ in
+            try await HydraHTTP.download(url: link, to: destination, workers: 1, expectedSize: file.size, resume: resuming) { done, _ in
                 Task { @MainActor [weak self] in
                     let elapsed = max(0.05, Date().timeIntervalSince(started))
                     self?.update(id) {
@@ -591,7 +738,7 @@ final class HydraDownloadCenter: ObservableObject {
             $0.doneBytes = 0
             $0.totalBytes = HydraFormat.bytes(job.download.fileSize) ?? 0
             $0.bytesPerSecond = 0
-            $0.message = "TorBox fetching hoster link…"
+            $0.message = "Checking TorBox cache…"
         }
         let client = HydraTorBoxClient(token: token)
         let manifest = try await client.webManifest(link: link, name: job.title, password: job.download.filePassword) { status in
@@ -611,19 +758,23 @@ final class HydraDownloadCenter: ObservableObject {
         let fm = FileManager.default
         let workers = HydraSettings.workerCount
         let started = Date()
+        let resumingJob = job.resumeAvailable
         var lastError: Error = HydraError.noDownloadLink
         for (attemptIndex, urls) in attempts.enumerated() {
             try Task.checkCancellation()
-            try? fm.removeItem(at: temp)
+            let resumingAttempt = resumingJob && attemptIndex == 0
+            if !resumingAttempt { try? fm.removeItem(at: temp) }
             try? fm.removeItem(at: staging)
             try fm.createDirectory(at: temp, withIntermediateDirectories: true)
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
             update(id) {
                 $0.state = .downloading
                 $0.provider = "Direct"
-                $0.doneBytes = 0
+                if !resumingAttempt {
+                    $0.doneBytes = 0
+                    $0.bytesPerSecond = 0
+                }
                 $0.totalBytes = HydraFormat.bytes(job.download.fileSize) ?? 0
-                $0.bytesPerSecond = 0
                 $0.message = "Downloading directly…"
             }
             do {
@@ -678,7 +829,7 @@ final class HydraDownloadCenter: ObservableObject {
                     let destination = temp.appendingPathComponent(name)
                     let base = completed
                     let expected = effectiveURLs.count == 1 ? HydraFormat.bytes(job.download.fileSize) : nil
-                    try await HydraHTTP.download(url: url, to: destination, workers: workers, expectedSize: expected) { done, total in
+                    try await HydraHTTP.download(url: url, to: destination, workers: workers, expectedSize: expected, resume: resumingAttempt) { done, total in
                         Task { @MainActor [weak self] in
                             let elapsed = max(0.05, Date().timeIntervalSince(started))
                             self?.update(id) {

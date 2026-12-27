@@ -217,6 +217,57 @@ struct HydraFeedDownload: Codable, Hashable, Sendable, Identifiable {
         }
     }
 
+    /// Every link in this feed entry, including every torrent/magnet and every
+    /// hoster or direct URL. Split-archive groups count as one selectable link.
+    var links: [HydraDownloadLink] {
+        let trimmed: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let groups: [[String]] = uriGroups.map { $0.map(trimmed).filter { !$0.isEmpty } }.filter { $0.count > 1 }
+        var groupByMember: [String: String] = [:]
+        for group in groups {
+            guard let first = group.first else { continue }
+            for member in group where groupByMember[member] == nil { groupByMember[member] = first }
+        }
+        var result: [HydraDownloadLink] = []
+        var seenGroups = Set<String>()
+        var seenSingles = Set<String>()
+
+        func appendLink(_ members: [String]) {
+            guard let primary = members.first, !primary.isEmpty else { return }
+            let kind = HydraHosterResolver.linkKind(for: primary)
+            let route = HydraHosterResolver.linkRoute(for: primary)
+            result.append(HydraDownloadLink(
+                id: id + "#" + String(result.count),
+                uri: primary,
+                uris: members,
+                kind: kind,
+                route: route,
+                sourceName: sourceName,
+                address: HydraHosterResolver.addressLabel(for: primary)
+            ))
+        }
+
+        for raw in uris.map(trimmed) where !raw.isEmpty {
+            if let first = groupByMember[raw], let group = groups.first(where: { $0.first == first }) {
+                if seenGroups.insert(first).inserted { appendLink(group) }
+                continue
+            }
+            if seenSingles.insert(raw).inserted { appendLink([raw]) }
+        }
+        for group in groups {
+            guard let first = group.first, seenGroups.insert(first).inserted else { continue }
+            appendLink(group)
+        }
+        return result
+    }
+
+    /// A copy containing only the selected link (or split-archive group).
+    func narrowed(to link: HydraDownloadLink) -> HydraFeedDownload {
+        var copy = self
+        copy.uris = link.uris
+        copy.uriGroups = link.uris.count > 1 ? [link.uris] : []
+        return copy
+    }
+
     /// Direct mobile-download attempts: single http(s) files first, then split
     /// archive groups. A group's first URI may also appear in `uris`; it is not
     /// repeated as a single-file attempt.
@@ -317,8 +368,65 @@ struct HydraTorBoxManifest: Hashable, Sendable {
     var archiveOnly: Bool
 }
 
+enum HydraDownloadLinkKind: Hashable, Sendable {
+    case torrent
+    case hoster(String)
+    case directFile
+    case torrentFile
+    case link
+
+    var label: String {
+        switch self {
+        case .torrent: return "Torrent"
+        case .hoster(let name): return "Hoster · \(name)"
+        case .directFile: return "Direct file"
+        case .torrentFile: return "Torrent file"
+        case .link: return "Link"
+        }
+    }
+}
+
+enum HydraDownloadRoute: Hashable, Sendable {
+    case torBoxTorrent
+    case torBoxWeb
+    case directPhone
+    case unsupported
+
+    var badgeLabel: String {
+        switch self {
+        case .torBoxTorrent, .torBoxWeb: return "TorBox tried"
+        case .directPhone: return "Direct"
+        case .unsupported: return "Not supported"
+        }
+    }
+
+    var isTorBox: Bool {
+        switch self {
+        case .torBoxTorrent, .torBoxWeb: return true
+        case .directPhone, .unsupported: return false
+        }
+    }
+
+    var isSupported: Bool {
+        if case .unsupported = self { return false }
+        return true
+    }
+}
+
+struct HydraDownloadLink: Identifiable, Hashable, Sendable {
+    var id: String
+    var uri: String
+    var uris: [String]
+    var kind: HydraDownloadLinkKind
+    var route: HydraDownloadRoute
+    var sourceName: String
+    var address: String
+
+    var partCount: Int { uris.count }
+}
+
 enum HydraDownloadJobState: String, Sendable {
-    case queued, checking, downloading, extracting, failed
+    case queued, checking, downloading, extracting, paused, failed
 }
 
 struct HydraDownloadJob: Identifiable, Sendable {
@@ -327,6 +435,7 @@ struct HydraDownloadJob: Identifiable, Sendable {
     var title: String
     var sourceName: String
     var download: HydraFeedDownload
+    var link: HydraDownloadLink?
     var state: HydraDownloadJobState = .queued
     var doneBytes: Int64 = 0
     var totalBytes: Int64 = 0
@@ -334,6 +443,8 @@ struct HydraDownloadJob: Identifiable, Sendable {
     var message: String?
     var provider: String?
     var folder: String?
+    var pausedByBackground = false
+    var resumeAvailable = false
 
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }
