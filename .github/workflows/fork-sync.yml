@@ -1,9 +1,10 @@
 name: Fork Sync Upstream
 
 # Merges willfaust/Madeira main into the fork and starts a fork build when the
-# merge brought something new.  Upstream conflicts are resolved in favor of the
-# fork (-X ours) so the Force iPhone rumble patch is kept; check the build if
-# upstream refactored PadOutput/GamepadInput/SettingsPages.
+# merge brought something new. Upstream conflicts are resolved in favor of the
+# fork (-X ours) so the Force iPhone rumble patch is kept; if conflicts are
+# detected, an issue is opened listing the conflicting files and hunks that were
+# kept from the fork side.
 
 on:
   schedule:
@@ -13,6 +14,7 @@ on:
 permissions:
   contents: write
   actions: write
+  issues: write
 
 concurrency:
   group: fork-sync-main
@@ -38,6 +40,7 @@ jobs:
           git remote add upstream https://github.com/willfaust/Madeira.git 2>/dev/null || true
           git fetch --no-tags upstream main
           before="$(git rev-parse HEAD)"
+          upstream_sha="$(git rev-parse upstream/main)"
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "Fork main already contains upstream/main"
             latest_status="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow fork-build.yml --limit 1 --json status --jq '.[0].status // ""')"
@@ -59,13 +62,82 @@ jobs:
             esac
             exit 0
           fi
-          git merge --no-edit -X ours upstream/main
+          rm -f "$RUNNER_TEMP/fork-sync-merge.log" "$RUNNER_TEMP/fork-sync-conflict-files.txt" "$RUNNER_TEMP/fork-sync-conflicts.diff"
+          had_conflicts=false
+          set +e
+          git merge --no-commit --no-ff upstream/main >"$RUNNER_TEMP/fork-sync-merge.log" 2>&1
+          merge_rc=$?
+          set -e
+          conflict_files="$(git diff --name-only --diff-filter=U || true)"
+          if [ -n "$conflict_files" ]; then
+            had_conflicts=true
+            printf '%s\n' "$conflict_files" > "$RUNNER_TEMP/fork-sync-conflict-files.txt"
+            git diff --no-color --diff-filter=U > "$RUNNER_TEMP/fork-sync-conflicts.diff" || true
+            git merge --abort
+            git merge --no-edit -X ours upstream/main
+          elif [ "$merge_rc" -ne 0 ]; then
+            echo "Upstream merge failed without conflicts:" >&2
+            cat "$RUNNER_TEMP/fork-sync-merge.log" >&2
+            git merge --abort || true
+            exit "$merge_rc"
+          else
+            git commit --no-edit
+          fi
           after="$(git rev-parse HEAD)"
           git push origin main
-          echo "merged upstream main: $before -> $after"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "merged upstream main: $before -> $after (conflicts: $had_conflicts)"
+          {
+            echo "changed=true"
+            echo "conflicts=$had_conflicts"
+            echo "before=$before"
+            echo "upstream=$upstream_sha"
+            echo "after=$after"
+          } >> "$GITHUB_OUTPUT"
       - name: Start fork build
         if: steps.merge.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run fork-build.yml --repo "$GITHUB_REPOSITORY" --ref main
+      - name: Open issue for upstream conflicts
+        if: steps.merge.outputs.conflicts == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/fork-sync-issue.md"
+          {
+            echo "Upstream sync merged [willfaust/Madeira](https://github.com/willfaust/Madeira) into fork \`main\` using \`git merge -X ours\`."
+            echo
+            echo "Some upstream changes conflicted with fork changes and the **fork side was kept** in those hunks. Non-conflicting upstream changes still merged."
+            echo
+            echo "- Fork before merge: \`${{ steps.merge.outputs.before }}\`"
+            echo "- Upstream merged: \`${{ steps.merge.outputs.upstream }}\`"
+            echo "- Fork after merge: \`${{ steps.merge.outputs.after }}\`"
+            echo "- Sync run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo "### Conflicting files"
+            echo '```'
+            cat "$RUNNER_TEMP/fork-sync-conflict-files.txt"
+            echo '```'
+            echo
+            echo "### Upstream commits in this sync"
+            echo '```'
+            git log --oneline "${{ steps.merge.outputs.before }}..${{ steps.merge.outputs.upstream }}" | head -40 || true
+            echo '```'
+            echo
+            echo "### Conflict diff preview"
+            echo '```diff'
+            if [ -s "$RUNNER_TEMP/fork-sync-conflicts.diff" ]; then
+              head -c 24000 "$RUNNER_TEMP/fork-sync-conflicts.diff"
+              echo
+            else
+              echo "(no diff captured)"
+            fi
+            echo '```'
+            echo
+            echo "Fork Build was dispatched after this merge. Review conflicting upstream hunks and adapt fork code if needed."
+          } > "$report"
+          gh issue create --repo "$REPO" \
+            --title "Upstream sync conflict - fork hunks kept ($(date -u +%Y-%m-%d))" \
+            --body-file "$report"
