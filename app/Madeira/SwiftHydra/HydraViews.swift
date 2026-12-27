@@ -628,6 +628,9 @@ private struct HydraJobCard: View {
                 HydraLinkBadges(link: link, torBoxConnected: torBoxConnected)
             }
             Text(statusLine).font(.caption).foregroundStyle(statusColor).lineLimit(2)
+            if let jobInfo {
+                Text(jobInfo).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
             if job.state == .downloading, job.totalBytes > 0 {
                 ProgressView(value: job.fraction).progressViewStyle(.linear)
             } else if job.state == .checking || job.state == .downloading || job.state == .extracting {
@@ -696,6 +699,20 @@ private struct HydraJobCard: View {
         case .failed:
             return job.message ?? "Download failed"
         }
+    }
+
+    private var jobInfo: String? {
+        var parts: [String] = []
+        if job.totalBytes > 0 {
+            let done = min(max(0, job.doneBytes), job.totalBytes)
+            parts.append("\(HydraFormat.displayBytes(done)) / \(HydraFormat.displayBytes(job.totalBytes))")
+        } else if job.doneBytes > 0 {
+            parts.append(HydraFormat.displayBytes(job.doneBytes))
+        }
+        if job.state == .downloading, job.bytesPerSecond > 1 {
+            parts.append("\(HydraFormat.displayBytes(Int64(job.bytesPerSecond)))/s")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var statusColor: Color {
