@@ -79,7 +79,10 @@ only conflict on the tab hook and the Xcode project.
   `api.hydralauncher.gg` `/catalogue/search`, `/games/{shop}/{id}/assets` and
   `/shop-details`) and the TorBox API client (`/user/me`, cache-first magnet check via
   `/torrents/createtorrent` with `add_only_if_cached=true`, `/torrents/mylist`,
-  `/torrents/requestdl`).  An uncached magnet is never added to the TorBox account.
+  `/torrents/requestdl`, plus Web Downloads hoster creation/list/poll/link calls).  An
+  uncached magnet is never added to the TorBox account; hoster web downloads are added
+  explicitly when the user selects a hoster link and TorBox is connected.  Hydra source
+  feed refresh timeout is 120 s because SteamGG/Anker feeds can be large and slow.
 - `app/Madeira/SwiftHydra/HydraArchive.swift`: archive extraction. Zip/7z without a
   password use `ItchArchive` first; libarchive (loaded at run time like `ModRar`) handles
   rar/7z/tar/passwords/split volumes; path traversal, symlinks and duplicate names are
@@ -90,12 +93,18 @@ only conflict on the tab hook and the Xcode project.
   file.  Writes go straight to disk; no whole archive is held in memory.
 - `app/Madeira/SwiftHydra/HydraDownloader.swift`: one-job-at-a-time queue. Resolves a
   download as: TorBox cached torrent first (when a token is connected and the feed entry
-  has a magnet), else direct links from `uris`/`uriGroups`.  Downloads to a temporary job
-  folder, extracts/moves loose files into staging, removes the temp archive/folder,
-  flattens one top-level folder, and keeps the extracted folder in `drive_c/Hydra/<unique
-  title>`.  There is no `.exe` requirement and no pending import/program-picker step; the
-  user adds the game manually in Madeira.  Cancel/failure/startup sweep delete temp and
-  staging folders; nothing is left behind after a successful extraction.
+  has a magnet), else direct links from `uris`/`uriGroups`.  File-hosting page URLs are
+  resolved before downloading: TorBox-supported hosters (`datanodes.to`, `vikingfile`,
+  `gofile.io`, `1fichier.com`, `bzzhr.to`/Buzzheavier, `pixeldrain`) go through TorBox
+  Web Downloads (`/webdl/createwebdownload`, poll `/webdl/myitem`, links from
+  `/webdl/requestdl`); FileKeeper is resolved by its page POST flow and MegaDB by its
+  countdown/`finalDownloadUrl` redirect flow; unsupported hosts (FileDitch) get an error.
+  Direct downloads to a temporary job folder, extracts/moves loose files into staging,
+  removes the temp archive/folder, flattens one top-level folder, and keeps the extracted
+  folder in `drive_c/Hydra/<unique title>`.  There is no `.exe` requirement and no pending
+  import/program-picker step; the user adds the game manually in Madeira.  HTML error pages
+  are rejected instead of being kept as a game folder.  Cancel/failure/startup sweep
+  delete temp and staging folders; nothing is left behind after a successful extraction.
 - `app/Madeira/SwiftHydra/HydraStore.swift`: source list/JSON feed cache (ETag, 64 MB max),
   small metadata cache (max 1500 entries), TorBox connection state; legacy `imports.json`/
   import records remain in the model but the downloader no longer creates pending imports.
@@ -344,3 +353,15 @@ builds only the app stage:
   adding.  Fork Build run `52084726364` succeeded and published **`fork-v0.3.25`**
   (`Madeira-0.3.25.ipa`, 291,172,879 bytes); combined source lists Madeira `0.3.25`
   (buildVersion `325`).
+- Hoster resolution (2026-12-27): user's Hydra sources (`hydralinks.cloud/sources/steamrip.json`,
+  `hydralinks.cloud/sources/atop-games.json`, `hydralinks.cloud/sources/rexagames.json`,
+  `wkeynhk.online/ankergames.json`, `wkeynhk.online/steamgg.json`) mostly link to file
+  hoster pages (`bzzhr.to`, `datanodes.to`, `vikingfile.com`, `gofile.io`, `1fichier.com`,
+  `megadb.net`, `filekeeper.net`, `pixeldrain.com`, `fileditchfiles.st`); the old direct
+  URLSession path downloaded HTML pages instantly or timed out.  Added hoster detection,
+  TorBox Web Downloads for TorBox-supported hosters, local FileKeeper and MegaDB
+  resolution, HTML-page rejection, and a 120 s feed refresh timeout.  Built and released
+  **`fork-v0.3.26`** (`Madeira-0.3.26.ipa`) and **`fork-v0.3.27`**
+  (`Madeira-0.3.27.ipa`, 291,248,597 bytes) on 2026-12-27; combined source lists Madeira
+  `0.3.27` (buildVersion `327`).  FileDitch remains unsupported; TorBox hosters require a
+  connected TorBox token.  Not yet device-tested.
