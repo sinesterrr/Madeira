@@ -328,3 +328,15 @@ builds only the app stage:
   setting; archives (zip/7z/rar/tar) are extracted and deleted with temp/staging cleanup;
   the player picks the `.exe` manually in `ExecutableBrowser`, then the game joins the
   normal Library.
+- Hydra release validation (2026-12-27): merged upstream `willfaust/Madeira` 0.3.23
+  (`d849f5cf`) into fork main (`53424d9d`) because `fork-fetch-upstream-artifacts.py`
+  rejects runtime manifests whose upstream tree no longer matches the fork base.  The
+  first build (run `52072030223`) then failed compiling `HydraViews.swift` because
+  `HydraFeedDownload` lacked `Identifiable`; fixed in `6d255eb1` (`HydraFeedDownload:
+  Codable, Hashable, Sendable, Identifiable`).  Fork Build run `52075432496` succeeded and
+  published **`fork-v0.3.24`**: `Madeira-0.3.24.ipa` (291,223,367 bytes) + `.sha256`.
+  The fork `sidestore` branch lists `0.3.24` (buildVersion `324`) and the combined
+  `sinesterrr/sidestore` source lists iBuilder `0.2.8`, Madeira `0.3.24` and Manic EMU
+  `2.1.5`.  GitHub had auto-disabled Actions on the fork (“scale of GitHub Actions
+  usage”); the owner manually re-enabled workflows on the Actions page, after which push
+  and dispatch worked again.  Hydra has not yet been device-tested.
