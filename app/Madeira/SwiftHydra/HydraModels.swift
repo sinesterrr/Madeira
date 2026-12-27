@@ -190,7 +190,7 @@ struct HydraSource: Codable, Identifiable, Hashable, Sendable {
     var url: URL? { URL(string: urlString) }
 }
 
-struct HydraFeedDownload: Codable, Hashable, Sendable {
+struct HydraFeedDownload: Codable, Hashable, Sendable, Identifiable {
     var sourceID: UUID
     var sourceName: String
     var index: Int
