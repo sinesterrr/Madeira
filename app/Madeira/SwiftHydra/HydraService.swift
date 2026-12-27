@@ -338,6 +338,167 @@ struct HydraTorBoxClient: Sendable {
         return url
     }
 
+    // MARK: TorBox web downloads (hosters)
+
+    private static func formBody(_ fields: [(String, String)]) -> Data {
+        var components = URLComponents()
+        components.queryItems = fields.map { URLQueryItem(name: $0.0, value: $0.1) }
+        return Data((components.percentEncodedQuery ?? "").utf8)
+    }
+
+    private static func webID(from payload: [String: Any]) -> Int? {
+        if let id = HydraJSON.int(payload["web_id"]) ?? HydraJSON.int(payload["webdownload_id"]) ?? HydraJSON.int(payload["id"]) {
+            return id
+        }
+        if let details = payload["details"] as? [String: Any] {
+            return HydraJSON.int(details["web_id"]) ?? HydraJSON.int(details["webdownload_id"]) ?? HydraJSON.int(details["id"])
+        }
+        return nil
+    }
+
+    private func webItem(_ webID: Int) async throws -> [String: Any]? {
+        guard let request = makeRequest(path: "/webdl/myitem", query: [
+            URLQueryItem(name: "id", value: String(webID)),
+            URLQueryItem(name: "bypass_cache", value: "true"),
+        ]) else { return nil }
+        let (status, body) = try await json(request)
+        if status == 401 || status == 403 { throw failure(status: status, body: body) }
+        guard (200..<300).contains(status) else { return nil }
+        if let object = body["data"] as? [String: Any] { return object }
+        if let list = body["data"] as? [[String: Any]] { return list.first }
+        return nil
+    }
+
+    private func findWebID(link: String, name: String?) async -> Int? {
+        guard let request = makeRequest(path: "/webdl/mylist", query: [
+            URLQueryItem(name: "bypass_cache", value: "true"),
+            URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "offset", value: "0"),
+        ]) else { return nil }
+        guard let (status, body) = try? await json(request), (200..<300).contains(status) else { return nil }
+        let entries = Self.list(body)
+        for item in entries {
+            guard let id = HydraJSON.int(item["id"]) else { continue }
+            let original = HydraJSON.string(item["original_url"]) ?? HydraJSON.string(item["url"]) ?? HydraJSON.string(item["link"])
+            if original == link { return id }
+            if let name, let itemName = HydraJSON.string(item["name"]), itemName == name { return id }
+        }
+        return entries.first.flatMap { HydraJSON.int($0["id"]) }
+    }
+
+    private static func isWebFinished(_ item: [String: Any]) -> Bool {
+        let state = (HydraJSON.string(item["download_state"]) ?? HydraJSON.string(item["state"]) ?? "").lowercased()
+        if state.contains("failed") || state.contains("missing") || state.contains("expired") || state.contains("error") { return false }
+        let finished = HydraJSON.bool(item["download_finished"]) ?? false
+        let present = HydraJSON.bool(item["download_present"]) ?? true
+        if finished && present { return true }
+        return state == "completed" || state == "cached"
+    }
+
+    private static func webManifest(from item: [String: Any], fallbackName: String) throws -> HydraTorBoxManifest {
+        let webID = HydraJSON.int(item["id"]) ?? HydraJSON.int(item["web_id"]) ?? HydraJSON.int(item["webdownload_id"])
+        let rawFiles = item["files"] as? [[String: Any]] ?? []
+        guard let webID, webID >= 0, !rawFiles.isEmpty else {
+            throw HydraError.message("TorBox did not provide downloadable files for this web download.")
+        }
+        var files: [HydraTorBoxFile] = []
+        var seenIDs = Set<Int>()
+        var seenPaths = Set<String>()
+        var total: Int64 = 0
+        for (index, raw) in rawFiles.enumerated() {
+            guard let fileID = HydraJSON.int(raw["id"]), fileID >= 0, seenIDs.insert(fileID).inserted else {
+                throw HydraError.message("TorBox returned an invalid file list.")
+            }
+            let rawName = HydraJSON.string(raw["name"]) ?? HydraJSON.string(raw["short_name"]) ?? "file-\(index + 1)"
+            var relative = HydraFiles.safeRelativePath(rawName) ?? HydraFiles.safeName(rawName, fallback: "file-\(index + 1)")
+            if relative.isEmpty { relative = "file-\(index + 1)" }
+            var unique = relative
+            var n = 2
+            while seenPaths.contains(unique.lowercased()) {
+                let ext = (relative as NSString).pathExtension
+                let stem = (relative as NSString).deletingPathExtension
+                unique = stem + "-\(n)" + (ext.isEmpty ? "" : "." + ext)
+                n += 1
+            }
+            seenPaths.insert(unique.lowercased())
+            let size = max(0, HydraJSON.int64(raw["size"]) ?? 0)
+            total += size
+            files.append(HydraTorBoxFile(id: fileID, path: unique, size: size))
+        }
+        if total == 0 { total = max(0, HydraJSON.int64(item["size"]) ?? 0) }
+        let name = HydraJSON.string(item["name"]) ?? fallbackName
+        return HydraTorBoxManifest(
+            torrentID: webID,
+            name: name,
+            files: files,
+            totalSize: total,
+            archiveOnly: files.count == 1 && rawFiles.first.flatMap { HydraJSON.bool($0["zipped"]) } == true
+        )
+    }
+
+    /// Adds a hoster page link to TorBox Web Downloads and waits until TorBox
+    /// has fetched the file(s) into its cloud.
+    func webManifest(link: String, name: String?, password: String?,
+                     onStatus: @escaping (String) -> Void = { _ in }) async throws -> HydraTorBoxManifest {
+        var fields: [(String, String)] = [("link", link), ("details", "true")]
+        if let name, !name.isEmpty { fields.append(("name", name)) }
+        if let password, !password.isEmpty { fields.append(("password", password)) }
+        guard let request = makeRequest(path: "/webdl/createwebdownload", method: "POST",
+                                       body: Self.formBody(fields),
+                                       contentType: "application/x-www-form-urlencoded") else {
+            throw HydraError.message("Invalid TorBox address.")
+        }
+        let (status, body) = try await json(request)
+        if status >= 400 || HydraJSON.bool(body["success"]) == false {
+            let detail = (HydraJSON.string(body["detail"]) ?? HydraJSON.string(body["error"]) ?? HydraJSON.string(body["message"]) ?? "").lowercased()
+            if detail.contains("unsupported") || detail.contains("unsupported_site") {
+                throw HydraError.message("TorBox does not support this hosting site. Choose another version or source.")
+            }
+            throw failure(status: status, body: body)
+        }
+        let data = body["data"] as? [String: Any] ?? [:]
+        var webID = Self.webID(from: data)
+        if webID == nil { webID = await findWebID(link: link, name: name) }
+        guard let webID else {
+            throw HydraError.message("TorBox did not return a web download ID.")
+        }
+        for attempt in 0..<600 {
+            try Task.checkCancellation()
+            if attempt > 0 { try await Task.sleep(nanoseconds: 3_000_000_000) }
+            guard let item = try await webItem(webID) else { continue }
+            let state = (HydraJSON.string(item["download_state"]) ?? HydraJSON.string(item["state"]) ?? "processing").lowercased()
+            if state.contains("failed") || state.contains("missing") || state.contains("expired") || state.contains("error") {
+                let detail = HydraJSON.string(item["error"]) ?? HydraJSON.string(item["detail"]) ?? state
+                throw HydraError.message("TorBox could not fetch this hoster link: \(detail)")
+            }
+            let progress = HydraJSON.double(item["progress"]) ?? 0
+            let pct = progress > 1 ? progress : progress * 100
+            let percentText = pct > 0 ? String(format: "%.0f%%", pct) : ""
+            onStatus("TorBox fetching hoster… \(state) \(percentText)".trimmingCharacters(in: .whitespaces))
+            if Self.isWebFinished(item) {
+                return try Self.webManifest(from: item, fallbackName: name ?? "TorBox Web Download")
+            }
+        }
+        throw HydraError.message("TorBox took too long to fetch this hoster link. Try again later.")
+    }
+
+    /// Temporary direct link for one TorBox web download file.
+    func webLink(webID: Int, fileID: Int) async throws -> URL {
+        guard let urlRequest = makeRequest(path: "/webdl/requestdl", query: [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "web_id", value: String(webID)),
+            URLQueryItem(name: "file_id", value: String(fileID)),
+            URLQueryItem(name: "zip_link", value: "false"),
+        ]) else { throw HydraError.message("Invalid TorBox address.") }
+        let (status, body) = try await json(urlRequest)
+        guard (200..<300).contains(status) else { throw failure(status: status, body: body) }
+        guard HydraJSON.bool(body["success"]) == true, let raw = HydraJSON.string(body["data"]),
+              let url = URL(string: raw), url.scheme == "https" || url.scheme == "http" else {
+            throw HydraError.message("TorBox did not return a download link for this web file. Try again shortly.")
+        }
+        return url
+    }
+
     private static func list(_ body: [String: Any]) -> [[String: Any]] {
         if let array = body["data"] as? [[String: Any]] { return array }
         if let one = body["data"] as? [String: Any] { return [one] }

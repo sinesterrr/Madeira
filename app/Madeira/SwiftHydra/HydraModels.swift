@@ -543,6 +543,14 @@ enum HydraJSON {
         int64(value).map(Int.init)
     }
 
+    static func double(_ value: Any?) -> Double? {
+        switch value {
+        case let number as NSNumber: return number.doubleValue
+        case let string as String: return Double(string)
+        default: return nil
+        }
+    }
+
     static func bool(_ value: Any?) -> Bool? {
         switch value {
         case let number as NSNumber: return number.boolValue

@@ -17,6 +17,16 @@ enum HydraDownloadStaging {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
+    private static func looksLikeHTML(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 512)) ?? Data()
+        let text = String(decoding: head, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return text.hasPrefix("<!doctype html") || text.hasPrefix("<html")
+    }
+
     private static func companionDoc(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
         return ["nfo", "txt", "sfv", "diz", "url", "jpg", "jpeg", "png"].contains(ext)
@@ -88,6 +98,9 @@ enum HydraDownloadStaging {
         }()
         let entries = try fm.contentsOfDirectory(at: contentRoot, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey], options: [])
         guard !entries.isEmpty else { throw HydraError.archiveDamaged("download is empty") }
+        if entries.count == 1, let only = entries.first, isRegularFile(only), looksLikeHTML(only) {
+            throw HydraError.message("This link returned a web page instead of a file. Use a TorBox-supported hoster, FileKeeper or MegaDB link, or choose another version.")
+        }
         let directories = entries.filter { isDirectory($0) }
         let files = entries.filter { isRegularFile($0) }
         let candidates = files.filter { HydraFiles.looksLikeArchive($0) }
@@ -145,6 +158,173 @@ enum HydraDownloadStaging {
 private enum HydraResolvedPlan {
     case torBox(HydraTorBoxManifest)
     case direct(attempts: [[String]])
+}
+
+// MARK: file hoster resolution
+
+private final class HydraRedirectCapture: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private(set) var location: URL?
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        location = request.url
+        completionHandler(nil)
+    }
+}
+
+enum HydraHosterResolver {
+    enum Kind {
+        case torBox
+        case fileKeeper
+        case megaDB
+        case unsupported(String)
+    }
+
+    static let browserUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    private static let torBoxDomains = [
+        "datanodes.to", "vikingfile.com", "vik1ngfile.site", "vikingf1le.us.to",
+        "gofile.io", "1fichier.com", "bzzhr.to", "bzzhr.co", "buzzheavier.com",
+        "pixeldrain.com", "pixeldrain.dev",
+    ]
+
+    static func kind(for url: URL) -> Kind? {
+        guard let rawHost = url.host?.lowercased() else { return nil }
+        let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+        func matches(_ domain: String) -> Bool { host == domain || host.hasSuffix("." + domain) }
+        if torBoxDomains.contains(where: matches) { return .torBox }
+        if matches("filekeeper.net") { return .fileKeeper }
+        if matches("megadb.net") || matches("megadb.xyz") { return .megaDB }
+        if matches("fileditchfiles.st") || matches("fileditch.com") { return .unsupported("FileDitch") }
+        return nil
+    }
+
+    static func isHoster(_ raw: String) -> Bool {
+        URL(string: raw).map { kind(for: $0) != nil } ?? false
+    }
+
+    static func resolveLocal(url: URL, onStatus: @escaping (String) -> Void) async throws -> URL {
+        switch kind(for: url) {
+        case .fileKeeper:
+            return try await resolveFileKeeper(url: url, onStatus: onStatus)
+        case .megaDB:
+            return try await resolveMegaDB(url: url, onStatus: onStatus)
+        default:
+            return url
+        }
+    }
+
+    private static func decodeEntities(_ value: String) -> String {
+        var out = value
+        for (key, replacement) in [("&amp;", "&"), ("&quot;", "\""), ("&#039;", "'"), ("&#39;", "'"), ("&lt;", "<"), ("&gt;", ">")] {
+            out = out.replacingOccurrences(of: key, with: replacement)
+        }
+        return out
+    }
+
+    private static func firstGroup(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > 1 else { return nil }
+        return decodeEntities(ns.substring(with: match.range(at: 1)))
+    }
+
+    private static func attribute(_ name: String, in html: String) -> String? {
+        for pattern in ["data-\(name)\\s*=\\s*\"([^\"]*)\"", "data-\(name)\\s*=\\s*'([^']*)'"] {
+            if let value = firstGroup(pattern, in: html) { return value }
+        }
+        return nil
+    }
+
+    private static func browserRequest(_ url: URL, referer: String? = nil) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.setValue(browserUA, forHTTPHeaderField: "User-Agent")
+        if let referer { request.setValue(referer, forHTTPHeaderField: "Referer") }
+        return request
+    }
+
+    private static func resolveFileKeeper(url: URL, onStatus: @escaping (String) -> Void) async throws -> URL {
+        onStatus("Resolving FileKeeper link…")
+        let (data, response) = try await URLSession.shared.data(for: browserRequest(url, referer: "https://filekeeper.net/"))
+        guard let http = response as? HTTPURLResponse else { throw HydraError.message("FileKeeper did not answer.") }
+        guard (200..<300).contains(http.statusCode) else { throw HydraError.message("FileKeeper returned HTTP \(http.statusCode).") }
+        let finalURL = http.url ?? url
+        let html = String(decoding: data, as: UTF8.self)
+        guard let code = attribute("code", in: html), !code.isEmpty else {
+            throw HydraError.message("Could not read the FileKeeper page.")
+        }
+        if attribute("has-password", in: html)?.lowercased() == "true" {
+            throw HydraError.message("FileKeeper file is password protected.")
+        }
+        if attribute("has-captcha", in: html)?.lowercased() == "true" {
+            throw HydraError.message("FileKeeper requires a captcha for this file.")
+        }
+        let countdown = Int(attribute("countdown", in: html) ?? "") ?? 0
+        if countdown > 0 {
+            onStatus("Waiting FileKeeper countdown…")
+            try await Task.sleep(nanoseconds: UInt64(min(countdown, 30)) * 1_000_000_000)
+        }
+        let method = attribute("method", in: html).flatMap { $0.isEmpty ? nil : $0 } ?? "Free download"
+        let fields: [(String, String)] = [
+            ("op", "download2"),
+            ("id", code),
+            ("rand", attribute("rand", in: html) ?? ""),
+            ("dl_token", attribute("dl-token", in: html) ?? ""),
+            ("referer", attribute("referer", in: html) ?? ""),
+            ("method_free", method),
+            ("down_direct", "1"),
+        ]
+        var components = URLComponents()
+        components.queryItems = fields.map { URLQueryItem(name: $0.0, value: $0.1) }
+        var post = URLRequest(url: finalURL, timeoutInterval: 30)
+        post.httpMethod = "POST"
+        post.httpBody = Data((components.percentEncodedQuery ?? "").utf8)
+        post.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        post.setValue(browserUA, forHTTPHeaderField: "User-Agent")
+        post.setValue(finalURL.absoluteString, forHTTPHeaderField: "Referer")
+        let capture = HydraRedirectCapture()
+        let (_, postResponse) = try await URLSession.shared.data(for: post, delegate: capture)
+        if let location = capture.location { return location }
+        if let http = postResponse as? HTTPURLResponse,
+           let raw = http.value(forHTTPHeaderField: "Location"),
+           let next = URL(string: raw, relativeTo: finalURL)?.absoluteURL {
+            return next
+        }
+        throw HydraError.message("FileKeeper did not return a download link.")
+    }
+
+    private static func resolveMegaDB(url: URL, onStatus: @escaping (String) -> Void) async throws -> URL {
+        onStatus("Resolving MegaDB link…")
+        let (data, response) = try await URLSession.shared.data(for: browserRequest(url, referer: "https://megadb.net/"))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw HydraError.message("MegaDB did not return a download page.")
+        }
+        let html = String(decoding: data, as: UTF8.self)
+        guard let finalURLString = firstGroup("finalDownloadUrl\\s*=\\s*['\"]([^'\"]+)['\"]", in: html),
+              let finalURL = URL(string: finalURLString) else {
+            throw HydraError.message("Could not read the MegaDB page.")
+        }
+        let seconds = Int(firstGroup("var\\s+seconds\\s*=\\s*(\\d+)", in: html) ?? "") ?? 10
+        if seconds > 0 {
+            onStatus("Waiting MegaDB countdown…")
+            let delay = UInt64(min(seconds, 30)) * 1_000_000_000 + 300_000_000
+            try await Task.sleep(nanoseconds: delay)
+        }
+        var head = browserRequest(finalURL, referer: url.absoluteString)
+        head.httpMethod = "HEAD"
+        let capture = HydraRedirectCapture()
+        let (_, headResponse) = try await URLSession.shared.data(for: head, delegate: capture)
+        if let location = capture.location { return location }
+        if let http = headResponse as? HTTPURLResponse {
+            if let raw = http.value(forHTTPHeaderField: "Location"), let next = URL(string: raw, relativeTo: finalURL)?.absoluteURL {
+                return next
+            }
+            let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if (200..<300).contains(http.statusCode), !type.contains("text/html") { return finalURL }
+        }
+        throw HydraError.message("MegaDB did not return a download link.")
+    }
 }
 
 @MainActor
@@ -311,7 +491,9 @@ final class HydraDownloadCenter: ObservableObject {
             try await downloadFromTorBox(id: id, job: job, manifest: manifest, temp: temp, staging: staging)
         case .direct(let attempts):
             try checkSpace(estimatedDownload: HydraFormat.bytes(job.download.fileSize) ?? 0,
-                           archiveLikely: attempts.contains(where: { $0.contains(where: { HydraFiles.isArchiveName($0) }) }))
+                           archiveLikely: attempts.contains { group in
+                               group.contains { raw in HydraFiles.isArchiveName(raw) || HydraHosterResolver.isHoster(raw) }
+                           })
             try await downloadDirect(id: id, job: job, attempts: attempts, temp: temp, staging: staging)
         }
 
@@ -353,14 +535,14 @@ final class HydraDownloadCenter: ObservableObject {
     // MARK: TorBox path
 
     private func downloadFromTorBox(id: UUID, job: HydraDownloadJob, manifest: HydraTorBoxManifest,
-                                    temp: URL, staging: URL) async throws {
+                                    temp: URL, staging: URL, web: Bool = false) async throws {
         let fm = FileManager.default
         update(id) {
             $0.state = .downloading
-            $0.provider = "TorBox cache"
+            $0.provider = web ? "TorBox web" : "TorBox cache"
             $0.totalBytes = manifest.totalSize
             $0.doneBytes = 0
-            $0.message = "Downloading from TorBox cache…"
+            $0.message = web ? "Downloading from TorBox…" : "Downloading from TorBox cache…"
         }
         let client = HydraTorBoxClient(token: HydraTorBoxKeyStore.load() ?? "")
         let started = Date()
@@ -368,7 +550,12 @@ final class HydraDownloadCenter: ObservableObject {
         for (index, file) in manifest.files.enumerated() {
             try Task.checkCancellation()
             if index > 0 { try await Task.sleep(nanoseconds: 250_000_000) }
-            let link = try await client.link(torrentID: manifest.torrentID, fileID: file.id)
+            let link: URL
+            if web {
+                link = try await client.webLink(webID: manifest.torrentID, fileID: file.id)
+            } else {
+                link = try await client.link(torrentID: manifest.torrentID, fileID: file.id)
+            }
             guard let relative = HydraFiles.safeRelativePath(file.path) else {
                 throw HydraError.unsafePath(file.path)
             }
@@ -396,6 +583,28 @@ final class HydraDownloadCenter: ObservableObject {
         HydraLog.event("torbox download finished files=\(manifest.files.count)")
     }
 
+    private func downloadFromTorBoxWeb(id: UUID, job: HydraDownloadJob, link: String, token: String,
+                                       temp: URL, staging: URL) async throws {
+        update(id) {
+            $0.state = .checking
+            $0.provider = "TorBox web"
+            $0.doneBytes = 0
+            $0.totalBytes = HydraFormat.bytes(job.download.fileSize) ?? 0
+            $0.bytesPerSecond = 0
+            $0.message = "TorBox fetching hoster link…"
+        }
+        let client = HydraTorBoxClient(token: token)
+        let manifest = try await client.webManifest(link: link, name: job.title, password: job.download.filePassword) { status in
+            Task { @MainActor [weak self] in
+                self?.update(id) {
+                    if $0.state == .checking { $0.message = status }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        try await downloadFromTorBox(id: id, job: job, manifest: manifest, temp: temp, staging: staging, web: true)
+    }
+
     // MARK: direct path
 
     private func downloadDirect(id: UUID, job: HydraDownloadJob, attempts: [[String]], temp: URL, staging: URL) async throws {
@@ -418,9 +627,43 @@ final class HydraDownloadCenter: ObservableObject {
                 $0.message = "Downloading directly…"
             }
             do {
+                var effectiveURLs = urls
+                if urls.count == 1, let raw = urls.first, let hosterURL = URL(string: raw),
+                   let hosterKind = HydraHosterResolver.kind(for: hosterURL) {
+                    switch hosterKind {
+                    case .torBox:
+                        guard let token = HydraTorBoxKeyStore.load(), !token.isEmpty else {
+                            throw HydraError.message("This link is hosted on \(hosterURL.host ?? "a file hoster"). Connect TorBox in Hydra Settings to download it.")
+                        }
+                        try await downloadFromTorBoxWeb(id: id, job: job, link: raw, token: token, temp: temp, staging: staging)
+                        try Task.checkCancellation()
+                        try? fm.removeItem(at: temp)
+                        return
+                    case .fileKeeper, .megaDB:
+                        update(id) {
+                            $0.state = .checking
+                            $0.provider = "Direct"
+                            $0.doneBytes = 0
+                            $0.totalBytes = HydraFormat.bytes(job.download.fileSize) ?? 0
+                            $0.bytesPerSecond = 0
+                            $0.message = "Resolving file hoster…"
+                        }
+                        let resolved = try await HydraHosterResolver.resolveLocal(url: hosterURL) { status in
+                            Task { @MainActor [weak self] in
+                                self?.update(id) {
+                                    if $0.state == .checking { $0.message = status }
+                                }
+                            }
+                        }
+                        effectiveURLs = [resolved.absoluteString]
+                        update(id) { $0.state = .downloading; $0.provider = "Direct"; $0.message = "Downloading directly…" }
+                    case .unsupported(let name):
+                        throw HydraError.message("\(name) links aren't supported. Choose another version or source.")
+                    }
+                }
                 var completed: Int64 = 0
                 var usedNames = Set<String>()
-                for (partIndex, raw) in urls.enumerated() {
+                for (partIndex, raw) in effectiveURLs.enumerated() {
                     try Task.checkCancellation()
                     guard let url = URL(string: raw), url.scheme?.lowercased() == "https" || url.scheme?.lowercased() == "http" else {
                         throw HydraError.message("Invalid download link.")
@@ -434,7 +677,7 @@ final class HydraDownloadCenter: ObservableObject {
                     usedNames.insert(name.lowercased())
                     let destination = temp.appendingPathComponent(name)
                     let base = completed
-                    let expected = urls.count == 1 ? HydraFormat.bytes(job.download.fileSize) : nil
+                    let expected = effectiveURLs.count == 1 ? HydraFormat.bytes(job.download.fileSize) : nil
                     try await HydraHTTP.download(url: url, to: destination, workers: workers, expectedSize: expected) { done, total in
                         Task { @MainActor [weak self] in
                             let elapsed = max(0.05, Date().timeIntervalSince(started))
@@ -453,7 +696,7 @@ final class HydraDownloadCenter: ObservableObject {
                 try await stage(temp: temp, staging: staging, password: job.download.filePassword, id: id)
                 try Task.checkCancellation()
                 try? fm.removeItem(at: temp)
-                HydraLog.event("direct download finished parts=\(urls.count)")
+                HydraLog.event("direct download finished parts=\(effectiveURLs.count)")
                 return
             } catch is CancellationError {
                 throw CancellationError()
