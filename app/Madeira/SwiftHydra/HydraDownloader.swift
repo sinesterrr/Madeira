@@ -746,6 +746,7 @@ final class HydraDownloadCenter: ObservableObject {
         let client = HydraTorBoxClient(token: HydraTorBoxKeyStore.load() ?? "")
         let started = Date()
         let resuming = job.resumeAvailable
+        let workers = HydraSettings.torBoxWorkerCount
         var completed: Int64 = 0
         for (index, file) in manifest.files.enumerated() {
             try Task.checkCancellation()
@@ -762,7 +763,7 @@ final class HydraDownloadCenter: ObservableObject {
             let destination = temp.appendingPathComponent(relative)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let base = completed
-            try await HydraHTTP.download(url: link, to: destination, workers: 1, expectedSize: file.size, resume: resuming) { done, _ in
+            try await HydraHTTP.download(url: link, to: destination, workers: workers, expectedSize: file.size, resume: resuming) { done, _ in
                 Task { @MainActor [weak self] in
                     let elapsed = max(0.05, Date().timeIntervalSince(started))
                     self?.update(id) {

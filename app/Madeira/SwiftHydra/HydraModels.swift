@@ -56,6 +56,8 @@ enum HydraError: LocalizedError {
 enum HydraSettings {
     static let workersKey = "madeira.hydra.downloadWorkers"
     static let defaultWorkers = 8
+    static let torBoxWorkersKey = "madeira.hydra.torboxWorkers"
+    static let defaultTorBoxWorkers = 12
     static let workerRange = 1...32
 
     static var workerCount: Int {
@@ -66,6 +68,19 @@ enum HydraSettings {
         }
         set {
             UserDefaults.standard.set(min(workerRange.upperBound, max(workerRange.lowerBound, newValue)), forKey: workersKey)
+        }
+    }
+
+    /// Parallel Range connections used for TorBox requestdl files. 12 matches
+    /// Hydra Launcher's TorBox connection cap; 1 uses one stream per file.
+    static var torBoxWorkerCount: Int {
+        get {
+            let stored = UserDefaults.standard.integer(forKey: torBoxWorkersKey)
+            let value = stored == 0 ? defaultTorBoxWorkers : stored
+            return min(workerRange.upperBound, max(workerRange.lowerBound, value))
+        }
+        set {
+            UserDefaults.standard.set(min(workerRange.upperBound, max(workerRange.lowerBound, newValue)), forKey: torBoxWorkersKey)
         }
     }
 }

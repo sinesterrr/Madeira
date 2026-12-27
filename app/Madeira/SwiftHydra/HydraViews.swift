@@ -527,10 +527,10 @@ private struct HydraDownloadLinkRow: View {
     private var linkNote: String {
         switch link.kind {
         case .torrent:
-            return "Checks TorBox torrent cache first."
+            return "Checks TorBox torrent cache first · \(HydraSettings.torBoxWorkerCount) TorBox workers."
         case .hoster(let name):
             switch link.route {
-            case .torBoxWeb: return "TorBox cache checked first, then hoster fetch."
+            case .torBoxWeb: return "TorBox cache checked first, then hoster fetch · \(HydraSettings.torBoxWorkerCount) TorBox workers."
             case .directPhone: return "Resolved on phone, no TorBox."
             case .unsupported: return "Shown so you know it exists; cannot download."
             default: return name
@@ -739,6 +739,7 @@ struct HydraSettingsView: View {
     @State private var token = ""
     @State private var connecting = false
     @State private var workers = HydraSettings.workerCount
+    @State private var torBoxWorkers = HydraSettings.torBoxWorkerCount
     @State private var message: String?
     @State private var error: String?
 
@@ -782,7 +783,20 @@ struct HydraSettingsView: View {
                 } header: {
                     Text("Direct downloads")
                 } footer: {
-                    Text("Parallel connections used for direct phone downloads (and direct hoster downloads). Higher can be faster on good Wi-Fi; lower uses less memory and connections. TorBox files use one connection per file. Direct downloads keep running when you leave Madeira and pause cleanly when background time ends.")
+                    Text("Parallel connections used for direct phone downloads (and direct hoster downloads). Higher can be faster on good Wi-Fi; lower uses fewer connections. Applies to the next download. Direct downloads keep running when you leave Madeira and pause cleanly when background time ends.")
+                }
+
+                Section {
+                    Stepper(value: $torBoxWorkers, in: HydraSettings.workerRange) {
+                        LabeledContent("TorBox workers", value: "\(torBoxWorkers)")
+                    }
+                    .onChange(of: torBoxWorkers) { _, value in
+                        HydraSettings.torBoxWorkerCount = value
+                    }
+                } header: {
+                    Text("TorBox downloads")
+                } footer: {
+                    Text("Parallel connections used for files downloaded from TorBox (cached torrents and TorBox web downloads). Default is 12, matching Hydra Launcher's TorBox connection cap. Set 1 for a single stream. Applies to the next TorBox download; TorBox cloud queueing and unpacking are separate.")
                 }
 
                 Section {
