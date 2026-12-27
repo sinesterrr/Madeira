@@ -56,15 +56,6 @@ enum HydraDownloadStaging {
         try fm.moveItem(at: source, to: target)
     }
 
-    private static func containsProgram(at root: URL) -> Bool {
-        let exts: Set<String> = ["exe", "bat", "cmd"]
-        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return false }
-        for case let url as URL in walker {
-            if exts.contains(url.pathExtension.lowercased()) { return true }
-        }
-        return false
-    }
-
     private static func merge(_ source: URL, into destination: URL) throws {
         let fm = FileManager.default
         let items = try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isDirectoryKey], options: [])
@@ -126,9 +117,6 @@ enum HydraDownloadStaging {
                     }
                 }
             }
-            guard containsProgram(at: staging) else {
-                throw HydraError.message("This download does not contain a Windows program (.exe).")
-            }
             return
         }
 
@@ -137,9 +125,6 @@ enum HydraDownloadStaging {
         for entry in entries {
             try Task.checkCancellation()
             try move(entry, to: staging.appendingPathComponent(entry.lastPathComponent))
-        }
-        guard containsProgram(at: staging) else {
-            throw HydraError.message("This download does not contain a Windows program (.exe).")
         }
     }
 
@@ -346,22 +331,8 @@ final class HydraDownloadCenter: ObservableObject {
         try Task.checkCancellation()
         try fm.moveItem(at: staging, to: finalFolder)
         Self.cleanup(id)
-
-        let coverURL = meta?.coverURL
-        let finishedBytes = jobs.first(where: { $0.id == id })?.doneBytes ?? 0
-        let record = HydraImportRecord(
-            gameID: job.gameID,
-            title: displayTitle,
-            sourceName: job.sourceName,
-            folder: "Hydra/" + folderName,
-            arguments: job.download.defaultCommandArgs ?? "",
-            coverURL: coverURL,
-            platform: job.download.platform,
-            bytes: finishedBytes
-        )
-        HydraStore.shared.addImport(record)
         jobs.removeAll(where: { $0.id == id })
-        HydraLog.event("extracted to Hydra folder; waiting for program choice")
+        HydraLog.event("extracted to Hydra folder")
     }
 
     private func checkSpace(estimatedDownload: Int64, archiveLikely: Bool) throws {

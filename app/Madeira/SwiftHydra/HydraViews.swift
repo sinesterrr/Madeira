@@ -108,9 +108,9 @@ struct HydraRootView: View {
                 if !downloads.jobs.isEmpty {
                     downloadsSection
                 }
-                if !store.pendingImports.isEmpty {
-                    pendingSection
-                }
+                Text("Downloads are unzipped into drive_c/Hydra. Add the game manually in Madeira.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if store.sources.isEmpty {
                     emptySources
                 } else if store.games.isEmpty {
@@ -123,8 +123,7 @@ struct HydraRootView: View {
                             Button { selectedGameID = game.id } label: {
                                 HydraGameCard(game: game,
                                               metadata: store.metadata[game.metadataKey],
-                                              installed: store.isInstalled(game.id),
-                                              pending: store.record(for: game.id)?.pending == true)
+                                              installed: store.isInstalled(game.id))
                             }
                             .buttonStyle(.plain)
                             .onAppear { store.requestMetadata(for: game.id) }
@@ -152,9 +151,6 @@ struct HydraRootView: View {
             if let id = selectedGameID {
                 HydraGameDetailView(gameID: id)
             }
-        }
-        .sheet(item: $store.importToChoose) { record in
-            HydraProgramPicker(record: record)
         }
         .task { await store.start() }
     }
@@ -237,35 +233,7 @@ struct HydraRootView: View {
             if job.bytesPerSecond > 1 { line += " · \(HydraFormat.displayBytes(Int64(job.bytesPerSecond)))/s" }
             return line
         case .extracting: return "Unpacking archive…"
-        case .waitingForExe: return "Downloaded — choose the program"
         case .failed: return job.message ?? "Download failed"
-        }
-    }
-
-    private var pendingSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Waiting for a program").font(.headline)
-            ForEach(store.pendingImports) { record in
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(record.title).font(.subheadline.weight(.semibold))
-                        Text("Extracted · choose its .exe to add it to the Library")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Choose Program") { store.selectImport(record) }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.borderedProminent)
-                    Button(role: .destructive) { store.discardPending(recordID: record.id) } label: {
-                        Image(systemName: "trash")
-                    }
-                    .font(.caption)
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Remove \(record.title)")
-                }
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(uiColor: .secondarySystemGroupedBackground)))
-            }
         }
     }
 }
@@ -274,7 +242,6 @@ struct HydraGameCard: View {
     let game: HydraGame
     let metadata: HydraGameMetadata?
     let installed: Bool
-    let pending: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -283,8 +250,6 @@ struct HydraGameCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 if installed {
                     badge("In Library", color: .green)
-                } else if pending {
-                    badge("Choose Program", color: .orange)
                 } else if game.downloads.count > 1 {
                     badge("\(game.downloads.count) versions", color: .accentColor)
                 }
@@ -333,7 +298,6 @@ struct HydraGameDetailView: View {
     @ObservedObject private var downloads = HydraDownloadCenter.shared
     @Environment(\.dismiss) private var dismiss
     @State private var chosenDownloadID: String?
-    @State private var pickerRecord: HydraImportRecord?
 
     private var game: HydraGame? { store.game(gameID) }
     private var metadata: HydraGameMetadata? {
@@ -372,9 +336,6 @@ struct HydraGameDetailView: View {
                 await store.loadDescription(for: gameID)
             }
         }
-        .sheet(item: $pickerRecord) { record in
-            HydraProgramPicker(record: record)
-        }
     }
 
     @ViewBuilder
@@ -398,24 +359,6 @@ struct HydraGameDetailView: View {
         }
         if let description = metadata?.description, !description.isEmpty {
             Text(description).font(.subheadline).foregroundStyle(.secondary)
-        }
-        if let record = store.record(for: game.id), record.libraryEntryID != nil {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Already in your Library").font(.subheadline.weight(.semibold))
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(uiColor: .secondarySystemGroupedBackground)))
-        } else if let record = store.record(for: game.id), record.pending {
-            Button {
-                pickerRecord = record
-            } label: {
-                Label("Choose Program…", systemImage: "app.dashed")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
         }
 
         if let job = downloads.job(for: game.id), job.state != .failed {
@@ -501,37 +444,7 @@ struct HydraGameDetailView: View {
         case .checking: return "Checking links…"
         case .downloading: return "\(job.provider ?? "Download") · \(Int(job.fraction * 100))%"
         case .extracting: return "Unpacking…"
-        case .waitingForExe: return "Choose the program"
         case .failed: return "Download failed"
-        }
-    }
-}
-
-// MARK: program picker
-
-struct HydraProgramPicker: View {
-    let record: HydraImportRecord
-    @Environment(\.dismiss) private var dismiss
-    @State private var saving = false
-
-    var body: some View {
-        NavigationStack {
-            ExecutableBrowser(folder: HydraStoreFiles.drive.appendingPathComponent(record.folder, isDirectory: true)) { entry in
-                guard !saving else { return }
-                saving = true
-                Task { @MainActor in
-                    let done = await HydraStore.shared.completeImport(recordID: record.id, picked: entry)
-                    saving = false
-                    if done { dismiss() }
-                }
-            }
-            .overlay {
-                if saving {
-                    ProgressView("Adding to Library…")
-                        .padding(18)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-            }
         }
     }
 }

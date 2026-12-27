@@ -318,7 +318,7 @@ struct HydraTorBoxManifest: Hashable, Sendable {
 }
 
 enum HydraDownloadJobState: String, Sendable {
-    case queued, checking, downloading, extracting, waitingForExe, failed
+    case queued, checking, downloading, extracting, failed
 }
 
 struct HydraDownloadJob: Identifiable, Sendable {
