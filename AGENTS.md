@@ -91,22 +91,18 @@ only conflict on the tab hook and the Xcode project.
 - `app/Madeira/SwiftHydra/HydraDownloader.swift`: one-job-at-a-time queue. Resolves a
   download as: TorBox cached torrent first (when a token is connected and the feed entry
   has a magnet), else direct links from `uris`/`uriGroups`.  Downloads to a temporary job
-  folder, extracts/moves loose files into staging, requires at least one `.exe/.bat/.cmd`,
-  removes the temp archive/folder, flattens one top-level folder, moves the game into
-  `drive_c/Hydra/<unique title>`, records a pending import, and opens the manual program
-  picker.  Cancel/failure/startup sweep delete temp and staging folders; nothing is left
-  behind after a successful extraction.
+  folder, extracts/moves loose files into staging, removes the temp archive/folder,
+  flattens one top-level folder, and keeps the extracted folder in `drive_c/Hydra/<unique
+  title>`.  There is no `.exe` requirement and no pending import/program-picker step; the
+  user adds the game manually in Madeira.  Cancel/failure/startup sweep delete temp and
+  staging folders; nothing is left behind after a successful extraction.
 - `app/Madeira/SwiftHydra/HydraStore.swift`: source list/JSON feed cache (ETag, 64 MB max),
-  small metadata cache (max 1500 entries), TorBox connection state, and imports.  Picking
-  an exe calls `ExecutableBrowser` -> `LibraryModel.inspect`, fetches/caches the cover via
-  `LibraryModel.storeCover`/`placeStoreCover`, saves a normal `LibraryEntry` with the feed's
-  `defaultCommandArgs`; the game then appears in the normal Library/Other games.  Pending
-  imports survive in `imports.json` until a program is chosen or the pending folder is
-  discarded.
+  small metadata cache (max 1500 entries), TorBox connection state; legacy `imports.json`/
+  import records remain in the model but the downloader no longer creates pending imports.
 - `app/Madeira/SwiftHydra/HydraViews.swift`: the Hydra tab (discover grid, search, active
-  downloads, pending imports), the game detail sheet with version rows, the manual program
-  picker (`ExecutableBrowser`) and the in-tab settings sheet (TorBox token, download
-  workers, Hydra source links).
+  downloads), the game detail sheet with version rows, and the in-tab settings sheet
+  (TorBox token, download workers, Hydra source links).  A small note tells the user
+  downloads are unzipped into `drive_c/Hydra` for manual adding in Madeira.
 - Shared hooks only: `app/Madeira/NewLook.swift` (`NewLookTab.hydra`, title `Hydra`,
   symbol `shippingbox`, step ring) and `app/Madeira/Library.swift` (`hydraPath`, explicit
   iOS 18 `Tab`, `.hydra` stack branch and path case); `app/Madeira.xcodeproj/project.pbxproj`
@@ -340,3 +336,11 @@ builds only the app stage:
   `2.1.5`.  GitHub had auto-disabled Actions on the fork (“scale of GitHub Actions
   usage”); the owner manually re-enabled workflows on the Actions page, after which push
   and dispatch worked again.  Hydra has not yet been device-tested.
+- Hydra simplification (2026-12-27): user reported downloads failing with “This download
+  does not contain a Windows program (.exe).” and asked for download + unzip + keep folder
+  only.  Removed the `.exe/.bat/.cmd` check from `HydraDownloadStaging.prepare`, removed
+  pending-import/program-picker UI and creation, deleted the `waitingForExe` job state,
+  and added a note that downloads are unzipped into `drive_c/Hydra` for manual Madeira
+  adding.  Fork Build run `52084726364` succeeded and published **`fork-v0.3.25`**
+  (`Madeira-0.3.25.ipa`, 291,172,879 bytes); combined source lists Madeira `0.3.25`
+  (buildVersion `325`).
