@@ -15,6 +15,7 @@ enum HydraArchive {
     private typealias Next = @convention(c) (OpaquePointer?, UnsafeMutablePointer<OpaquePointer?>?) -> Int32
     private typealias Name = @convention(c) (OpaquePointer?) -> UnsafePointer<CChar>?
     private typealias FileType = @convention(c) (OpaquePointer?) -> mode_t
+    private typealias EntrySize = @convention(c) (OpaquePointer?) -> Int64
     private typealias Read = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?, Int) -> Int
     private typealias AddPassphrase = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Int32
 
@@ -98,6 +99,49 @@ enum HydraArchive {
         return sorted[0]
     }
 
+    /// Sum of the uncompressed regular-file sizes listed in the archive, or
+    /// nil when the headers cannot be scanned. Used only for progress: the
+    /// archive file's compressed size is much smaller than what is unpacked.
+    private static func uncompressedTotal(primary: URL, password: String?) -> UInt64? {
+        guard library != nil else { return nil }
+        guard let new = symbol("archive_read_new", New.self),
+              let free = symbol("archive_read_free", Call.self),
+              let filterAll = symbol("archive_read_support_filter_all", Call.self),
+              let formatAll = symbol("archive_read_support_format_all", Call.self),
+              let open = symbol("archive_read_open_filename", Open.self),
+              let next = symbol("archive_read_next_header", Next.self),
+              let pathname = symbol("archive_entry_pathname", Name.self),
+              let filetype = symbol("archive_entry_filetype", FileType.self),
+              let entrySize = symbol("archive_entry_size", EntrySize.self) else {
+            return nil
+        }
+        let addPassphrase = symbol("archive_read_add_passphrase", AddPassphrase.self)
+        guard let reader = new() else { return nil }
+        defer { _ = free(reader) }
+        _ = filterAll(reader)
+        _ = formatAll(reader)
+        if let password, !password.isEmpty, let addPassphrase {
+            _ = password.withCString { addPassphrase(reader, $0) }
+        }
+        guard open(reader, primary.path, 1 << 16) == ok else { return nil }
+        var total: UInt64 = 0
+        while true {
+            var entry: OpaquePointer?
+            let status = next(reader, &entry)
+            if status == eof { break }
+            guard status >= warn, let entry else { return nil }
+            let type = UInt32(filetype(entry)) & 0o170000
+            guard type == 0o100000 else { continue }
+            let raw = pathname(entry).map { String(cString: $0) } ?? ""
+            guard HydraFiles.safeRelativePath(raw) != nil else { continue }
+            let size = entrySize(entry)
+            guard size > 0 else { continue }
+            let add = UInt64(size)
+            total = total > UInt64.max - add ? UInt64.max : total + add
+        }
+        return total > 0 ? total : nil
+    }
+
     /// Returns false when libarchive could not be loaded or did not recognise
     /// the archive (so the caller may try ItchArchive); throws for real damage,
     /// unsafe entries or a wrong password.
@@ -145,7 +189,11 @@ enum HydraArchive {
         var buffer = [UInt8](repeating: 0, count: 1 << 20)
         var done: UInt64 = 0
         var reported: UInt64 = 0
-        let total = (try? fm.attributesOfItem(atPath: primary.path)[.size] as? UInt64) ?? 0
+        let compressedTotal = (try? fm.attributesOfItem(atPath: primary.path)[.size] as? UInt64) ?? 0
+        let uncompressed = uncompressedTotal(primary: primary, password: password)
+        let total = uncompressed ?? compressedTotal
+        let hasAccurateTotal = uncompressed != nil
+        if total > 0 { progress(0, total) }
         var seen = Set<String>()
         var files = 0
         func failure(_ fallback: String) -> HydraError {
@@ -200,13 +248,17 @@ enum HydraArchive {
                 done += UInt64(count)
                 if done - reported >= 4 << 20 {
                     reported = done
-                    progress(done, max(total, done))
+                    if hasAccurateTotal {
+                        progress(min(done, total), total)
+                    } else {
+                        progress(done, max(compressedTotal, done))
+                    }
                 }
             }
             files += 1
         }
         guard files > 0 else { throw HydraError.archiveDamaged("empty archive") }
-        progress(max(done, total), max(done, total))
+        if hasAccurateTotal { progress(total, total) } else { progress(done, max(done, 1)) }
         return true
     }
 }

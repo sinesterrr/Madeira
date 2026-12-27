@@ -524,24 +524,37 @@ final class HydraDownloadCenter: ObservableObject {
 
     private func update(_ id: UUID, _ change: (inout HydraDownloadJob) -> Void) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        let previousState = jobs[index].state
         var copy = jobs[index]
         change(&copy)
         jobs[index] = copy
         guard id == activeID else { return }
+        if copy.state != previousState {
+            switch copy.state {
+            case .downloading:
+                background.updateProgressTitle("Downloading \(copy.title)", subtitle: "Hydra in Madeira")
+            case .extracting:
+                background.updateProgressTitle("Unpacking \(copy.title)", subtitle: "Hydra in Madeira · \(copy.message ?? "Unpacking…")")
+            default:
+                break
+            }
+        }
         let fraction = copy.totalBytes > 0 ? min(1, max(0, copy.fraction)) : 0
         let scaled: Int64
         switch copy.state {
         case .downloading:
-            scaled = Int64(fraction * 800)
+            scaled = Int64(fraction * 8000)
         case .extracting:
-            scaled = 800 + Int64(fraction * 200)
+            // Leave the last point for actual completion, after the folder is
+            // moved out of staging and cleaned up.
+            scaled = 8000 + Int64(fraction * 1999)
         default:
             return
         }
-        let progress = max(backgroundProgress, min(1000, scaled))
+        let progress = max(backgroundProgress, min(9999, scaled))
         guard progress >= backgroundProgress else { return }
         backgroundProgress = progress
-        background.progress(doneBytes: UInt64(progress), totalBytes: 1000)
+        background.progress(doneBytes: UInt64(progress), totalBytes: 10000)
     }
 
     private func pump() {
@@ -602,6 +615,10 @@ final class HydraDownloadCenter: ObservableObject {
         }
         activeID = nil
         activeTask = nil
+        if case .completed = outcome {
+            backgroundProgress = 10000
+            background.progress(doneBytes: 10000, totalBytes: 10000)
+        }
         let queueEmpty = !jobs.contains(where: { $0.state == .queued })
         background.downloadEnded(appID: 0, name: title, outcome: outcome, queueEmpty: queueEmpty)
         pump()

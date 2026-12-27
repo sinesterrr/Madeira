@@ -134,6 +134,14 @@ enum StoreDownloadSafe {
         }
     }
 
+    /// Changes the continued-processing title/subtitle (for example while a
+    /// downloader moves from downloading to unpacking).
+    func updateProgressTitle(_ title: String, subtitle: String) {
+        if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
+            task.updateTitle(title, subtitle: subtitle)
+        }
+    }
+
     func progress(doneBytes: UInt64, totalBytes: UInt64) {
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
             let total = Int64(clamping: max(totalBytes, 1))
