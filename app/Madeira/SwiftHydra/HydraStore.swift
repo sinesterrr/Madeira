@@ -278,7 +278,7 @@ final class HydraStore: ObservableObject {
             }
             return FetchedFeed(name: parsed.name, etag: etag, downloads: parsed.downloads, error: message, data: nil)
         }
-        var request = URLRequest(url: url, timeoutInterval: 30)
+        var request = URLRequest(url: url, timeoutInterval: 120)
         request.setValue("Madeira-Hydra/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("true", forHTTPHeaderField: "x-hydra-api")
         request.setValue("application/json, */*", forHTTPHeaderField: "Accept")
