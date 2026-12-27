@@ -27,6 +27,28 @@ enum HydraDownloadStaging {
         return text.hasPrefix("<!doctype html") || text.hasPrefix("<html")
     }
 
+    /// Human label for the archive being unpacked, e.g. ZIP, RAR, 7z.
+    static func archiveLabel(in temp: URL) -> String {
+        let fm = FileManager.default
+        let top = (try? fm.contentsOfDirectory(at: temp, includingPropertiesForKeys: [.isDirectoryKey], options: [])) ?? []
+        let entries: [URL] = {
+            if top.count == 1, let only = top.first, isDirectory(only) {
+                return (try? fm.contentsOfDirectory(at: only, includingPropertiesForKeys: [.isDirectoryKey], options: [])) ?? top
+            }
+            return top
+        }()
+        for url in entries {
+            let name = url.lastPathComponent.lowercased()
+            if name.hasSuffix(".rar") || name.hasSuffix(".r00") || name.contains(".part") && name.hasSuffix(".rar") { return "RAR" }
+            if name.hasSuffix(".zip") || name.hasSuffix(".z01") { return "ZIP" }
+            if name.hasSuffix(".7z") || name.hasSuffix(".7z.001") { return "7z" }
+            if name.hasSuffix(".tar") || name.contains(".tar.") || name.hasSuffix(".tgz") { return "TAR" }
+            if name.hasSuffix(".iso") { return "ISO" }
+            if name.hasSuffix(".gz") || name.hasSuffix(".bz2") || name.hasSuffix(".xz") { return "archive" }
+        }
+        return ""
+    }
+
     private static func companionDoc(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
         return ["nfo", "txt", "sfv", "diz", "url", "jpg", "jpeg", "png"].contains(ext)
@@ -403,6 +425,7 @@ final class HydraDownloadCenter: ObservableObject {
     private var activeID: UUID?
     private var activeTask: Task<Void, Never>?
     private var backgroundPaused = false
+    private var backgroundProgress: Int64 = 0
 
     private init() {
         background.attach(
@@ -444,7 +467,7 @@ final class HydraDownloadCenter: ObservableObject {
     private func pause(_ id: UUID, automatic: Bool) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
         let current = jobs[index]
-        guard current.state == .queued || current.state == .checking || current.state == .downloading else { return }
+        guard current.state == .queued || current.state == .checking || current.state == .downloading || current.state == .extracting else { return }
         if current.state == .queued {
             queue.removeAll(where: { $0 == id })
             jobs[index].state = .paused
@@ -455,7 +478,7 @@ final class HydraDownloadCenter: ObservableObject {
         jobs[index].state = .paused
         jobs[index].pausedByBackground = automatic
         jobs[index].message = "Paused"
-        if current.state == .downloading { jobs[index].resumeAvailable = true }
+        if current.state == .downloading || current.state == .extracting { jobs[index].resumeAvailable = true }
         if activeID == id { activeTask?.cancel() }
     }
 
@@ -470,7 +493,7 @@ final class HydraDownloadCenter: ObservableObject {
 
     private func pauseForBackground() {
         backgroundPaused = true
-        let ids = jobs.filter { $0.state == .queued || $0.state == .checking || $0.state == .downloading }.map(\.id)
+        let ids = jobs.filter { $0.state == .queued || $0.state == .checking || $0.state == .downloading || $0.state == .extracting }.map(\.id)
         for id in ids { pause(id, automatic: true) }
     }
 
@@ -504,9 +527,21 @@ final class HydraDownloadCenter: ObservableObject {
         var copy = jobs[index]
         change(&copy)
         jobs[index] = copy
-        if id == activeID, copy.state == .downloading {
-            background.progress(doneBytes: UInt64(max(0, copy.doneBytes)), totalBytes: UInt64(max(1, copy.totalBytes)))
+        guard id == activeID else { return }
+        let fraction = copy.totalBytes > 0 ? min(1, max(0, copy.fraction)) : 0
+        let scaled: Int64
+        switch copy.state {
+        case .downloading:
+            scaled = Int64(fraction * 800)
+        case .extracting:
+            scaled = 800 + Int64(fraction * 200)
+        default:
+            return
         }
+        let progress = max(backgroundProgress, min(1000, scaled))
+        guard progress >= backgroundProgress else { return }
+        backgroundProgress = progress
+        background.progress(doneBytes: UInt64(progress), totalBytes: 1000)
     }
 
     private func pump() {
@@ -521,6 +556,7 @@ final class HydraDownloadCenter: ObservableObject {
         }
         guard let id = nextID, let job = jobs.first(where: { $0.id == id }) else { return }
         activeID = id
+        backgroundProgress = 0
         update(id) { $0.state = .checking; $0.message = "Checking links…" }
         background.downloadStarted(appID: 0, name: job.title)
         activeTask = Task { @MainActor [weak self] in
@@ -861,6 +897,13 @@ final class HydraDownloadCenter: ObservableObject {
     }
 
     private func stage(temp: URL, staging: URL, password: String?, id: UUID) async throws {
+        let archiveLabel = HydraDownloadStaging.archiveLabel(in: temp)
+        update(id) {
+            $0.state = .extracting
+            $0.message = archiveLabel.isEmpty ? "Unpacking…" : "Unpacking \(archiveLabel)…"
+            $0.doneBytes = 0
+            $0.totalBytes = 0
+        }
         let progress: (UInt64, UInt64) -> Void = { done, total in
             Task { @MainActor [weak self] in
                 self?.update(id) {

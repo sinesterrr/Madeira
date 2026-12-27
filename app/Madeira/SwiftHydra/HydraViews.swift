@@ -633,6 +633,8 @@ private struct HydraJobCard: View {
             }
             if job.state == .downloading, job.totalBytes > 0 {
                 ProgressView(value: job.fraction).progressViewStyle(.linear)
+            } else if job.state == .extracting, job.totalBytes > 0 {
+                ProgressView(value: job.fraction).progressViewStyle(.linear).tint(.orange)
             } else if job.state == .checking || job.state == .downloading || job.state == .extracting {
                 ProgressView().scaleEffect(0.8)
             } else if job.state == .paused, job.totalBytes > 0 {
@@ -689,7 +691,9 @@ private struct HydraJobCard: View {
             if job.totalBytes > 0 { return "\(provider) · \(Int(job.fraction * 100))%" }
             return job.message ?? provider
         case .extracting:
-            return job.message ?? "Unpacking…"
+            let base = job.message ?? "Unpacking…"
+            if job.totalBytes > 0 { return "\(base) \(Int(job.fraction * 100))%" }
+            return base
         case .paused:
             var text = "Paused"
             if job.fraction > 0 { text += " · \(Int(job.fraction * 100))%" }
@@ -705,7 +709,8 @@ private struct HydraJobCard: View {
         var parts: [String] = []
         if job.totalBytes > 0 {
             let done = min(max(0, job.doneBytes), job.totalBytes)
-            parts.append("\(HydraFormat.displayBytes(done)) / \(HydraFormat.displayBytes(job.totalBytes))")
+            let prefix = job.state == .extracting ? "Unpacked " : ""
+            parts.append("\(prefix)\(HydraFormat.displayBytes(done)) / \(HydraFormat.displayBytes(job.totalBytes))")
         } else if job.doneBytes > 0 {
             parts.append(HydraFormat.displayBytes(job.doneBytes))
         }
