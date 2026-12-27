@@ -79,39 +79,55 @@ only conflict on the tab hook and the Xcode project.
   `api.hydralauncher.gg` `/catalogue/search`, `/games/{shop}/{id}/assets` and
   `/shop-details`) and the TorBox API client (`/user/me`, cache-first magnet check via
   `/torrents/createtorrent` with `add_only_if_cached=true`, `/torrents/mylist`,
-  `/torrents/requestdl`, plus Web Downloads hoster creation/list/poll/link calls).  An
-  uncached magnet is never added to the TorBox account; hoster web downloads are added
-  explicitly when the user selects a hoster link and TorBox is connected.  Hydra source
-  feed refresh timeout is 120 s because SteamGG/Anker feeds can be large and slow.
+  `/torrents/requestdl`, plus Web Downloads hoster creation/list/poll/link calls).
+  Web Downloads first calls `/webdl/checkcached?hash=<md5(link)>&format=object`; cached
+  links load the existing TorBox item, uncached ones fetch the hoster.  An uncached magnet
+  is never added to the TorBox account; hoster web downloads are added explicitly when
+  the user selects a hoster link and TorBox is connected.  Hydra source feed refresh
+  timeout is 120 s because SteamGG/Anker feeds can be large and slow.
 - `app/Madeira/SwiftHydra/HydraArchive.swift`: archive extraction. Zip/7z without a
   password use `ItchArchive` first; libarchive (loaded at run time like `ModRar`) handles
   rar/7z/tar/passwords/split volumes; path traversal, symlinks and duplicate names are
   rejected.  `filePassword` from the feed is passed through.
 - `app/Madeira/SwiftHydra/HydraTransport.swift`: streaming HTTP Range downloader. Direct
   (non-torrent) links use the configured worker count (parallel Range segments when
-  supported and at least 2 MB, otherwise one stream); TorBox files use one stream per
-  file.  Writes go straight to disk; no whole archive is held in memory.
-- `app/Madeira/SwiftHydra/HydraDownloader.swift`: one-job-at-a-time queue. Resolves a
-  download as: TorBox cached torrent first (when a token is connected and the feed entry
-  has a magnet), else direct links from `uris`/`uriGroups`.  File-hosting page URLs are
-  resolved before downloading: TorBox-supported hosters (`datanodes.to`, `vikingfile`,
-  `gofile.io`, `1fichier.com`, `bzzhr.to`/Buzzheavier, `pixeldrain`) go through TorBox
-  Web Downloads (`/webdl/createwebdownload`, poll `/webdl/myitem`, links from
-  `/webdl/requestdl`); FileKeeper is resolved by its page POST flow and MegaDB by its
-  countdown/`finalDownloadUrl` redirect flow; unsupported hosts (FileDitch) get an error.
-  Direct downloads to a temporary job folder, extracts/moves loose files into staging,
-  removes the temp archive/folder, flattens one top-level folder, and keeps the extracted
-  folder in `drive_c/Hydra/<unique title>`.  There is no `.exe` requirement and no pending
+  supported and at least 2 MB, otherwise one stream); a HEAD probe plus a 1-byte Range
+  probe detects worker support, and transient network errors retry / wait for connectivity.
+  `resume: true` continues partial single-stream files from their existing size and
+  parallel Range files from a `.hydra-resume` segment-state sidecar saved next to the
+  temporary file.  TorBox files use one stream per file.  Writes go straight to disk; no
+  whole archive is held in memory.
+- `app/Madeira/SwiftHydra/HydraDownloader.swift`: one-job-at-a-time queue with Pause /
+  Resume / Cancel and `SteamDownloadBackground(source: "Hydra", suffix: "hydra")` +
+  `BackgroundRun` integration.  Active downloads keep running when Madeira leaves the
+  screen (up to `background-download` minutes, iOS 26 continued-processing progress) and
+  pause cleanly when background time ends, resuming automatically when Madeira is active
+  again.  Paused direct files keep partial bytes/segment state; TorBox cloud fetches
+  resume by cache check/polling.  Resolves the selected link as: TorBox cached torrent
+  first (when a token is connected and the selected link is a magnet), else the selected
+  direct URL(s).  File-hosting page URLs are resolved before downloading:
+  TorBox-supported hosters (`datanodes.to`, `vikingfile`, `gofile.io`, `1fichier.com`,
+  `bzzhr.to`/Buzzheavier, `pixeldrain`) go through TorBox Web Downloads; FileKeeper is
+  resolved by its page POST flow and MegaDB by its countdown/`finalDownloadUrl` redirect
+  flow; unsupported hosts (FileDitch) get an error.  Direct downloads use the configured
+  worker count and then extract/move loose files into staging, remove the temp
+  archive/folder, flatten one top-level folder, and keep the extracted folder in
+  `drive_c/Hydra/<unique title>`.  There is no `.exe` requirement and no pending
   import/program-picker step; the user adds the game manually in Madeira.  HTML error pages
   are rejected instead of being kept as a game folder.  Cancel/failure/startup sweep
   delete temp and staging folders; nothing is left behind after a successful extraction.
 - `app/Madeira/SwiftHydra/HydraStore.swift`: source list/JSON feed cache (ETag, 64 MB max),
   small metadata cache (max 1500 entries), TorBox connection state; legacy `imports.json`/
   import records remain in the model but the downloader no longer creates pending imports.
-- `app/Madeira/SwiftHydra/HydraViews.swift`: the Hydra tab (discover grid, search, active
-  downloads), the game detail sheet with version rows, and the in-tab settings sheet
-  (TorBox token, download workers, Hydra source links).  A small note tells the user
-  downloads are unzipped into `drive_c/Hydra` for manual adding in Madeira.
+- `app/Madeira/SwiftHydra/HydraViews.swift`: the Hydra tab (download button next to the
+  gear with a job-count badge, search, adaptive cards), the game detail sheet listing
+  every feed URI as a selectable link row with kind badge (Torrent / Hoster · name /
+  Direct file), route badge (TorBox tried/TorBox needed vs Direct vs Not supported) and
+  source-feed tag (unsupported links visible but disabled), and the toolbar downloads
+  sheet (`HydraDownloadsView`) grouping Active / Paused / Waiting / Failed jobs with
+  progress, Pause, Resume, Cancel and Remove.  The in-tab settings sheet keeps TorBox
+  token, download workers and Hydra source links.  Downloads unzip into `drive_c/Hydra`
+  for manual adding in Madeira.
 - Shared hooks only: `app/Madeira/NewLook.swift` (`NewLookTab.hydra`, title `Hydra`,
   symbol `shippingbox`, step ring) and `app/Madeira/Library.swift` (`hydraPath`, explicit
   iOS 18 `Tab`, `.hydra` stack branch and path case); `app/Madeira.xcodeproj/project.pbxproj`
@@ -364,4 +380,11 @@ builds only the app stage:
   **`fork-v0.3.26`** (`Madeira-0.3.26.ipa`) and **`fork-v0.3.27`**
   (`Madeira-0.3.27.ipa`, 291,248,597 bytes) on 2026-12-27; combined source lists Madeira
   `0.3.27` (buildVersion `327`).  FileDitch remains unsupported; TorBox hosters require a
-  connected TorBox token.  Not yet device-tested.
+  connected TorBox token.
+- Hydra v2 (2026-12-27): added all-link download versions UI (Torrent/Hoster/Direct +
+  TorBox tried/needed vs Direct + source-feed tag), toolbar downloads sheet with
+  Pause/Resume/Cancel/Remove, TorBox `/webdl/checkcached` cache-first web downloads,
+  background continuation via `SteamDownloadBackground`/`BackgroundRun`, and resumable
+  partial direct downloads.  Built and released **`fork-v0.3.28`**
+  (`Madeira-0.3.28.ipa`, 291,381,636 bytes) on 2026-12-27; combined source lists Madeira
+  `0.3.28` (buildVersion `328`).  Not yet device-tested.
