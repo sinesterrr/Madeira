@@ -1,14 +1,17 @@
 name: Fork Build Retry
 
-# GitHub sometimes cancels a hosted macOS job after ~15 minutes in the queue when no
-# runner of the requested image can be acquired. Retry those queue-only cancellations
-# automatically, with a cap. A real build failure or a manual cancel after the job
-# started is not retried.
+# Retries a Fork Build Madeira run that failed/cancelled with zero executed steps
+# (GitHub macOS runner queue capacity).  Real build failures are never retried.
+# workflow_dispatch and schedule are backups because GitHub does not reliably deliver
+# workflow_run events for retries dispatched with the repository GITHUB_TOKEN.
 
 on:
   workflow_run:
     workflows: ["Fork Build Madeira"]
     types: [completed]
+  workflow_dispatch:
+  schedule:
+    - cron: '*/10 * * * *'
 
 concurrency:
   group: fork-build-retry
@@ -20,17 +23,35 @@ permissions:
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion != 'success'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Retry if the job never acquired a runner
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" != "workflow_run" ]; then
+            RUN_ID=""
+            SHA=""
+            latest="$(gh api "repos/$REPO/actions/workflows/fork-build.yml/runs?per_page=1")"
+            status="$(jq -r '.workflow_runs[0].status // ""' <<<"$latest")"
+            conclusion="$(jq -r '.workflow_runs[0].conclusion // ""' <<<"$latest")"
+            if [ "$status" != "completed" ] || [ -z "$conclusion" ] || [ "$conclusion" = "success" ]; then
+              echo "Latest Fork Build Madeira run is $status/$conclusion; nothing to retry."
+              exit 0
+            fi
+            RUN_ID="$(jq -r '.workflow_runs[0].id // ""' <<<"$latest")"
+            SHA="$(jq -r '.workflow_runs[0].head_sha // ""' <<<"$latest")"
+            if [ -z "$RUN_ID" ] || [ -z "$SHA" ]; then
+              echo "No completed unsuccessful Fork Build Madeira run found."
+              exit 0
+            fi
+          fi
           jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")"
           steps="$(jq '[.jobs[].steps | length] | add // 0' <<<"$jobs")"
           if [ "$steps" -ne 0 ]; then
