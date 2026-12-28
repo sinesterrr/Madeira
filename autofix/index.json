@@ -1,4 +1,15 @@
 {
   "format": 1,
-  "autofixes": []
+  "autofixes": [
+    {
+      "id": "mgsv-en-1.0.15.4",
+      "title": "Metal Gear Solid V: The Phantom Pain",
+      "game": "Metal Gear Solid V",
+      "folder": "mgsv",
+      "steam_app_id": 287700,
+      "exe": "mgsvtpp.exe",
+      "files": ["mgsvtpp.exe", "voices38bk.dll"],
+      "description": "Uses Microsoft's XAudio2 2.7 for MGSV's Wwise audio instead of Wine's FAudio builtin (redirects the game's XAudio2_7.dll load to voices38bk.dll, replaced by Microsoft's x64 xaudio2_7.dll), and sets MADEIRA_AUDIO_LEAD_MS = 0. For the owner's already-patched EN 1.0.15.4 copy."
+    }
+  ]
 }

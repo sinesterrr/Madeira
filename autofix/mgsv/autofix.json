@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "id": "mgsv-en-1.0.15.4",
+  "title": "Metal Gear Solid V: The Phantom Pain",
+  "game": "Metal Gear Solid V",
+  "folder": "mgsv",
+  "steam_app_id": 287700,
+  "exe": "mgsvtpp.exe",
+  "description": "Uses Microsoft's XAudio2 2.7 for MGSV's Wwise audio instead of Wine's FAudio builtin (redirects the game's XAudio2_7.dll load to voices38bk.dll, replaced by Microsoft's x64 xaudio2_7.dll), and sets MADEIRA_AUDIO_LEAD_MS = 0. For the owner's already-patched EN 1.0.15.4 copy.",
+  "files": [
+    {
+      "path": "mgsvtpp.exe",
+      "edits": [
+        {
+          "offset": "0x2134DB0",
+          "expect": "58417564696f325f372e646c6c000000",
+          "replace": "766f696365733338626b2e646c6c0000"
+        }
+      ],
+      "expected_original_sha256": "0aaf0627466fee6801d6ea035d41de1c039dbda7a358f4a70cf8247052ca88a9",
+      "expected_result_sha256": "49721bca24e650e8f6b1bba1708cc121ea6709a9271e6cf54f774ba51828e1e7"
+    },
+    {
+      "path": "voices38bk.dll",
+      "source": "files/voices38bk.dll",
+      "expected_original_sha256": "64fc9710b803ad405061cf4036b212b93bcc4cef939e62143b5380b304377514",
+      "expected_result_sha256": "f8636ccc37bbfc84107992b60e4226eb7237417112267ed64b08f72983ac4314"
+    }
+  ],
+  "config": [
+    "env.MADEIRA_AUDIO_LEAD_MS = 0"
+  ],
+  "global_config": []
+}
