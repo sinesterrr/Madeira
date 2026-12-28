@@ -19,6 +19,16 @@
       "category": "games",
       "versions": [
         {
+          "version": "0.3.35",
+          "buildVersion": "335",
+          "date": "2026-12-28T15:48:47Z",
+          "localizedDescription": "Personal fork of Madeira with the Force iPhone rumble option: player 1 game rumble plays on the iPhone Taptic Engine instead of a controller that reports haptics without vibration motors (e.g. GameSir X5 Lite).\n\nFork of github.com/willfaust/Madeira. No game, firmware or key is included.",
+          "downloadURL": "https://github.com/sinesterrr/Madeira/releases/download/fork-v0.3.35/Madeira-0.3.35.ipa",
+          "size": 292569453,
+          "sha256": "739ef70f25457fc7c5a120572a30db02e6c7e8cfb89b0c71563ad0162b86dc41",
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.3.34",
           "buildVersion": "334",
           "date": "2026-12-28T14:46:21Z",
@@ -56,16 +66,6 @@
           "downloadURL": "https://github.com/sinesterrr/Madeira/releases/download/fork-v0.3.31/Madeira-0.3.31.ipa",
           "size": 291394520,
           "sha256": "fda3513f134e984cdae2fcd594170c54555c3b79f8bd90231f0a9a7787c8f9e6",
-          "minOSVersion": "26.0"
-        },
-        {
-          "version": "0.3.30",
-          "buildVersion": "330",
-          "date": "2026-12-27T15:43:12Z",
-          "localizedDescription": "Personal fork of Madeira with the Force iPhone rumble option: player 1 game rumble plays on the iPhone Taptic Engine instead of a controller that reports haptics without vibration motors (e.g. GameSir X5 Lite).\n\nFork of github.com/willfaust/Madeira. No game, firmware or key is included.",
-          "downloadURL": "https://github.com/sinesterrr/Madeira/releases/download/fork-v0.3.30/Madeira-0.3.30.ipa",
-          "size": 291393953,
-          "sha256": "91745e78b2709907c5fd37a157fdbb27bf8ec73b45ef994cdee1c1d15b9c4653",
           "minOSVersion": "26.0"
         }
       ],
