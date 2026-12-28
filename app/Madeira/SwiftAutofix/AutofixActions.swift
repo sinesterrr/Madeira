@@ -1059,7 +1059,7 @@ enum AutofixActions {
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         for edit in edits {
             guard edit.offset >= 0, let expect = hexData(edit.expect), !expect.isEmpty,
-                  let replace = hexData(edit.replace) else {
+                  let replace = hexData(edit.replace), replace.count == expect.count else {
                 throw AutofixActionError.message("Invalid byte edit in autofix.")
             }
             guard Int64(edit.offset) + Int64(expect.count) <= size else {

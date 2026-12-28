@@ -91,7 +91,7 @@ struct AutofixSettingsSection: View {
                 Spacer()
                 Text(center.statusText)
                     .font(.footnote)
-                    .foregroundStyle(center.lastError == nil ? .secondary : .red)
+                    .foregroundStyle(center.lastError == nil ? Color.secondary : Color.red)
                     .multilineTextAlignment(.trailing)
             }
             if let error = center.lastError, !error.isEmpty {
