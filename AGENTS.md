@@ -137,6 +137,165 @@ only conflict on the tab hook and the Xcode project.
   literals for now; `check-translations.py` lists them as untranslated notes (the fork's
   catalog check was already failing upstream baseline).
 
+## Game bring-up diagnostics, anti-tamper and MGSV findings (2026-12-28)
+
+Use this workflow for upcoming games that launch, render 0 frames and stop, especially
+clean exits before a window.
+
+### Full diagnostic env surface
+
+Per-game config (game page -> Advanced -> This game's config) or `madeira.cfg` lines used
+for the deep MGSV runs:
+
+```text
+env.MADEIRA_TERM_TRACE = 1
+env.MADEIRA_BLOCK_RING = 1
+env.MADEIRA_BLOCK_RING_FIRST = 1
+env.MADEIRA_BLOCK_RING_SAMPLE = 1
+env.MADEIRA_FEX_BRANCH_HISTORY = 1
+env.MADEIRA_EC_EXIT_PROBE = 1
+env.MADEIRA_FILE_TRACE = 1
+env.MADEIRA_FILE_TRACE_LIMIT = 30000
+env.MADEIRA_IMAGE_PATCH_TRACE = 3
+env.MADEIRA_CTX_CPU_AREA = 2
+env.MADEIRA_EC_HOOK_TRACE = 0
+env.MADEIRA_FREE_DELAY_MS = 2000
+env.MADEIRA_JIT_DUMP = 0
+env.MADEIRA_WAIT_CHILDREN = 1
+exe-window-mb = 176
+env.SteamAppId = 287700
+env.SteamGameId = 287700
+env.SteamAppPath = C:\Hydra\METAL GEAR SOLID V_ THE PHANTOM PAIN\METAL GEAR SOLID V
+```
+
+What each gives you:
+- `MADEIRA_FILE_TRACE` + `FILE_TRACE_LIMIT`: guest opens/attribute queries (`[file-trace]`,
+  `[last-files]`); proves which data/INI/DLL files were read and which were missing.
+- `MADEIRA_BLOCK_RING` / `BLOCK_RING_FIRST` / `BLOCK_RING_SAMPLE`: FEX translated-block
+  history (`[block-ring]`). `FIRST` records first translations so shutdown loops do not
+  overwrite the path; `SAMPLE` dumps busy-thread samples. `MADEIRA_BLOCK_RING_FIRST=1`
+  still only gives addresses unless the last 128 blocks are dumped as bytes.
+- `MADEIRA_TERM_TRACE` / `FEX_BRANCH_HISTORY`: exit/unwind trace, `[term-stack]`,
+  `[term-hooks]`, `[guest-edge]`, `[guest-path]`, `[guest-insn]`, and last branch source
+  bytes. Useful for clean exits, but `[term-stack]` is unreliable for native ARM64EC exits
+  and pooled addresses need the `[jit-pool]` map to attribute to modules.
+- `MADEIRA_EC_EXIT_PROBE`: `[crashmailer-exit-probe]` logs `PostQuitMessage`,
+  `PostMessage(WM_QUIT)`, `PostThreadMessage(WM_QUIT)`, `WM_DESTROY`, `DestroyWindow`,
+  exception ring and last blocks. Note this logs only selected events; a game can exit
+  via CRT `exit(0)` without any MessageBox/PostQuitMessage.
+- `MADEIRA_IMAGE_PATCH_TRACE=3`: logs successful guest `VirtualProtect`/image patches
+  (`[image-patch]`, `[prot-img]`), useful to see hooks/relocations. FEX's own SMC trap
+  protects use a direct syscall path and do not appear in this trace.
+- `MADEIRA_FLIGHT_CHANNELS = trace+dxgi,trace+d3d11,warn+dxgi,warn+d3d11` was tried; it
+  reported `nothing recorded`, because DXMT logs through its own logger /
+  `__wine_dbg_output`, not Wine's `dxgi`/`d3d11` channels. DXMT `info:`/`err:` lines are
+  always visible in the log; `[present] ml1175` is an unconditional DXMT swapchain
+  constructor line and its absence proves no swapchain was created. Use
+  `DXMT_LOG_LEVEL`/`MADEIRA_FLIGHT_GPU` for DXMT-specific tracing instead.
+- `MADEIRA_GUEST_LOG=all` + `MADEIRA_GUEST_LOG_LIMIT=3000` only mirrors guest writes to
+  `*.log`/`output_log.txt`; it does not capture raw stdout/stderr or SteamAPI printf
+  output. Guest stdout/stderr can be merged into `madeira-log.txt`, but not reliably
+  captured as separate streams without `MADEIRA_STDOUT_PIPE=1` (which needs a draining
+  reader).
+- `env.SteamAppId` / `SteamGameId` in the game's own config override the built-in fixed
+  identity (Thumper/356400 for MGSV) because `WineProcessBridge.m` exports `madeira.cfg`
+  lines, then game `MADEIRA_CFG_GAME` lines (game wins). However, several pre-launch
+  choices (Steam fixed identity, Epic id, Delphi x87, Unity display path) read only
+  `madeira.cfg` unless `env.MADEIRA_GAME_LINE_FIRST=1` is set. Putting
+  `env.SteamAppId=287700`, `env.SteamGameId=287700`, `env.SteamAppPath=...` in the game
+  config did reach the game; it was not the MGSV exit cause.
+- `MADEIRA_NATIVE_MSVCR=1` (builtin vs native msvcr110 shim) was identified as an untested
+  candidate, not the cause of the MGSV issue.
+
+### Where logs live and what to read
+
+- The full per-launch session log is a hard link at
+  `Documents/logs/<exe>-<yyyy-MM-dd_HH-mm-ss>.txt`; view/copy it from Files -> On My
+  iPhone -> Madeira -> logs. **Do not rely on inline Player's Report / pasted logs**: they
+  truncate at ~3 MB before `[guest-log]`/`[term-hooks]`/`[block-ring]`.
+- `Documents/madeira-log.txt` is the live log; `madeira-log.prev.txt` is the previous run.
+  Share Logs builds a scrubbed zip/text report.
+- Read these markers in order:
+  - `[game-start]`/`[game-cfg]`: loaded game config and env values.
+  - `[game-end]`: exit code, rendered frames, session summary. `exit code 0` + `0 frames`
+    means clean early return, not a crash.
+  - `[file-trace]`: last files opened/queried.
+  - `[vkmt]`: D3DKMT adapter/device calls; `CreateDevice ... -> 0` means D3D11 device was
+    created successfully.
+  - DXMT `info:`/`err:` and `[present]`: device feature level, `[d3d11-fail]`, swapchain.
+  - `[term-trace]`, `[guest-edge]`, `[block-ring]`, `[term-hooks]`, `[exc-ring]`: final
+    execution path and module map; `[jit-pool]` gives copy bases for pooled addresses.
+- If all faults are `[smc-hot]` / `Handled inline self-modifying code`, they are likely
+  handled FEX self-modifying-code events, not the fatal cause. A normal
+  `NtTerminateProcess(handle=0, exit_code=0)` followed by CRT/atexit cleanup is a clean
+  exit; look earlier for the code path that returned.
+
+### MGSV case study (Steam 287700, EN 1.0.15.4, voices38 repack)
+
+1. Initial launch showed `Disable Mandatory ASLR` MessageBox and `ExitProcess(0)`.
+   `voices38.dll` is a PE32+ x64 DLL with preferred `ImageBase` `0x3b400000`; it verifies
+   it executes at that exact low base. iOS cannot map below 4 GB, so Madeira maps it high
+   (e.g. `0x71f8740000`). Unicorn tests confirmed: base `0x3b400000` passes; any other base
+   immediately shows the box and exits; forging PEB/hinst/PE ImageBase or applying
+   relocations does not bypass it. Suppressing MessageBoxA/ExitProcess lets the loader
+   continue identically, so it is a warning-and-exit gate, not a base-dependent init.
+   Workaround: renamed imports in `voices38.dll` (`KERNEL32!ExitProcess -> GetVersion`,
+   `USER32!MessageBoxA -> GetFocus`, hints zeroed). Patched copy:
+   `/home/ubuntu/IOS/voices38-fixed.dll` (3,959,008 bytes, sha256
+   `01efe56bb11aa975e3bfb9d5902263500d2ce215a0bbcf6df99d4cb5e585eedb`). This does not
+   touch Wine/FEX and does not conflict with fork-sync; proper support for fixed-base
+   sub-4 GB 64-bit DLL execution would be a much larger Wine/FEX subfloor loader change.
+2. With patched voices38, MGSV ran ~6-9 s, rendered 0 frames, exited cleanly with
+   `NtTerminateProcess(0)` before showing its window. Logs showed the hidden `fox` window
+   class, `master/chunk0..4.dat`, `data1.dat`, update data and Goldberg GSE reads, and a
+   successful D3D11 device (`[vkmt] CreateDevice ... -> 0 hDevice=0x40000400`, feature
+   level 11_0), but no swapchain. Missing DLLs: none. SMC C0000005 faults on
+   `mgsvtpp.exe` pages were handled FEX SMC events. Not caused by missing assets, Steam
+   identity, CRT shim, or D3D11CreateDevice failure.
+3. Root cause: MGSV `fox::gr::dg::CheckModuleHook` (EN 1.0.15.4 VA `0x1402B9BA0`, called
+   from `fox::gr::dg::DgDx11::Initialize` `0x1402BA1B0`) enumerates modules with
+   `EnumProcessModules` + `GetModuleBaseNameA`, finds `d3d11.dll`, gets its range with
+   `GetModuleInformation`, and checks that 97 entries of its D3D11 object's vtable point
+   inside that range. On Madeira, Wine reports the original PE base while FEX executes/code
+   pointers live in the JIT copy (d3d11.dll reported base `0x71f9490000` size `0x4b0000`,
+   JIT copy elsewhere in the pool), so the check fails, renderer init returns false and
+   `WinMain` returns 0. Same known issue as ReShade/RenderDoc D3D11 injectors; DXVK passes
+   because its objects live inside a module named `d3d11.dll`. References: MGSV modding
+   wiki `Attaching_graphics_debuggers` and `mgsv/shards/findings.txt`.
+4. Verified working temporary exe patch (EN 1.0.15.4): file offset `0x2B90AB` (VA
+   `0x1402B9CAB`), signature `75 2D FF 15 ?? ?? ?? ?? 49 8B 14 FF` -> change the first two
+   bytes from `75 2D` to `EB 2D`. Original `mgsvtpp.exe`: 166,521,856 bytes, sha256
+   `719b696b35aca3a941be20dc77bdb112d0e6e8b4a58ae0b226fa7ffda4441bc9`; patched copy
+   `/home/ubuntu/IOS/mgsvtpp-patched.exe`, sha256
+   `0aaf0627466fee6801d6ea035d41de1c039dbda7a358f4a70cf8247052ca88a9`. Other EN/JP
+   offsets: EN 1.0.15.3 `0x2B9C2B`, JP 1.0.15.4 `0x2B963B`, JP 1.0.15.3 `0x2B96CB`.
+   One-byte patch confirmed on device; game now launches past the check.
+5. Full write-up for upstream: `/home/ubuntu/IOS/MGSV-Madeira-report.txt`.
+
+### Lessons for upcoming failing games
+
+- First distinguish **crash** from **clean early exit**: `[game-end] exit code 0`, 0 frames,
+  no missing DLLs, successful D3D11 device. Do not chase SMC faults if they are logged as
+  handled and the run ends via normal CRT `exit(0)`.
+- Always capture the full session log from `Documents/logs/`; pasted Player's Reports can
+  cut off before the decisive markers.
+- For silent exits after D3D11 device creation, check whether DXMT's unconditional
+  swapchain constructor line `[present] ml1175` appears. If it does not, init returned
+  before swapchain: suspect anti-hook/anti-tamper module-range checks or renderer setup
+  failure, not a GPU crash.
+- Search the game's modding wiki / ReShade / DXVK issues for known silent-exit checks.
+  Common Windows anti-hook check: `EnumProcessModules` + `GetModuleBaseNameA` +
+  `GetModuleInformation`, comparing function/vtable addresses with the reported module
+  range. This is a systemic Wine/FEX mismatch when code is copied to the JIT pool, not a
+  per-game Madeira bug.
+- Prefer a generic engine fix: expose the FEX JIT copy range through Wine
+  `kernelbase/debug.c` `GetModuleInformation` / `K32GetModuleInformation` (psapi forwards
+  it), keep module names/paths unchanged, and check consistency with `VirtualQuery` and
+  module enumeration. Alternative is keeping code/vtable targets in the module's reported
+  range, which is much harder under iOS W^X/JIT limits. Per-game exe patches/BCD rules are
+  only fallback; a native iOS dylib (LiveContainer/bundled IPA) can hook/patch at runtime
+  but cannot be dropped next to the exe like a Windows DLL.
+
 ## Config and build facts
 
 - `madeira.cfg` `env.NAME=value` lines are exported for Wine; per-game env lines arrive via
@@ -388,3 +547,24 @@ builds only the app stage:
   partial direct downloads.  Built and released **`fork-v0.3.28`**
   (`Madeira-0.3.28.ipa`, 291,381,636 bytes) on 2026-12-27; combined source lists Madeira
   `0.3.28` (buildVersion `328`).  Not yet device-tested.
+
+## Native Autofix (2026-12-28)
+
+Fork-only native Swift feature in `app/Madeira/SwiftAutofix/` (no dylib): Settings >
+Autofix connects a T3 Connect bearer token + fixed thread, sends `AUTOFIX_ACTION`
+commands for the selected game, and replies with `AUTOFIX_TOOL_RESULT`; the thread
+can launch/stop/wait games, screenshot, read logs, browse/search/read/upload game files,
+and edit per-game or global config. Game files only under `drive_c`; engine/Wine/FEX/DXMT
+files are never touched.
+
+GitHub-hosted autofixes live under `autofix/` (`index.json`, `<game>/autofix.json`,
+`files/`), matching by Steam ID/exe/title and supporting full replacement files, hex
+byte edits (`offset`/`expect`/`replace`) for >100 MB files, expected SHA-256 checks,
+and config/global config lines. Applying backs originals up to
+`drive_c/backups/<GameName>/` with `applied.json`; **Remove autofix** restores them.
+T3 test loop: commit+push the autofix, send `refresh_autofixes`/`apply_autofix`, test,
+then `remove_autofix` to revert phone files before publishing the final autofix.
+
+Upstream hooks are only `SettingsPages.swift` (Autofix page + own group so Help stays
+`.logs, .advanced`) and `project.pbxproj` (5 flat `SwiftAutofix/<file>.swift` refs).
+`autofix/index.json` is the empty catalog until T3 publishes a game autofix.
