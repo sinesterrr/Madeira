@@ -52,9 +52,25 @@ need('create sets 0644 permissions', '.posixPermissions: 0o644' in actions)
 need('prepared tracks isNew', 'let isNew: Bool' in actions)
 need('new file skips original hash/edits', 'if item.isNew {' in actions)
 need('new file recorded as created', 'AutofixAppliedEntry(kind: "created"' in actions)
+need('created entry stores portable drive-relative target', 'AutofixAppliedEntry(kind: "created", target: driveRelativePath(item.target), backup: "")' in actions)
+need('existing file entry stores portable target and relative backup',
+     'AutofixAppliedEntry(kind: "file", target: relativeTarget, backup: relativeTarget)' in actions)
+need('game_config entry stores portable key and backup name',
+     'AutofixAppliedEntry(kind: "game_config", target: entry.windowsPath, backup: "game-config.cfg")' in actions)
+need('global_config entry stores portable key and backup name',
+     'AutofixAppliedEntry(kind: "global_config", target: "global_config", backup: "global-madeira.cfg")' in actions)
 need('apply returns created_files', '"created_files":' in actions)
+need('apply returns portable file names', '"files": appliedEntries.filter { $0.kind == "file" || $0.kind == "created" }.map { $0.target }' in actions)
 need('rollback deletes created file', 'if applied.kind == "created"' in actions and 'try? fm.removeItem(at: target)' in actions)
 need('remove deletes created files', 'var deleted: [String] = []' in actions and '"deleted": deleted' in actions)
+need('portable drive target resolver exists', 'resolvePortableDriveTarget' in actions)
+need('legacy /drive_c/ absolute remap exists', 'range(of: "/drive_c/")' in actions)
+need('legacy /backups/ relative remap exists', 'range(of: "/backups/")' in actions)
+need('target resolver uses current container for config/global',
+     'case "game_config":' in actions and 'GameProfile(windowsPath: entry.windowsPath).url' in actions and 'MadeiraConfig.url' in actions)
+need('backup resolver resolves against current backupRoot',
+     'resolveAppliedBackup' in actions and 'AutofixJSON.relativeURL(base: root, path: safe)' in actions)
+need('rollback uses resolver helper', 'rollbackAppliedEntries(appliedEntries, entry: entry)' in actions)
 
 # Bridge/UI behavior: manual start and background keep-alive.
 need('bridge keeps background alive', 'SteamDownloadBackground(source: "Autofix", suffix: "autofix")' in bridge)
@@ -69,6 +85,7 @@ for name, text in [('README', readme), ('AGENTS', agents)]:
     need(f'{name} documents created_files', 'created_files' in text)
     need(f'{name} documents create path safety', '0644' in text and 'symlink' in text)
     need(f'{name} documents created remove', 'kind: "created"' in text or 'kind `created`' in text)
+    need(f'{name} documents reinstall/portable applied state', 'applied.json' in text and ('container' in text.lower() or 'reinstall' in text.lower()))
 
 if failures:
     print('FAIL: ' + '; '.join(failures), file=sys.stderr)

@@ -235,6 +235,10 @@ Manifest rules:
 - The app shows the files listed in `index.json` and calls the result an **autofix**.
 - Originals are backed up in `drive_c/backups/<GameName>/`; tell the user they can
   use **Remove autofix** to restore them.
+- `applied.json` stores portable paths (drive-relative target and backup relative to
+  `drive_c/backups/<GameName>/`, plus config/global keys), so **Remove autofix** still works
+  after reinstall/container change; old absolute paths from earlier builds are remapped
+  using `/drive_c/` and `/backups/` suffixes.
 
 ### Adding a new game file
 

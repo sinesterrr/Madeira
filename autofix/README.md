@@ -159,3 +159,5 @@ send `AUTOFIX_ACTION` messages to Madeira (the app cache-busts raw GitHub URLs):
 
 Originals are restored on `remove_autofix`; once the game works, leave the
 finished autofix in this folder for users to apply from Settings › Autofix.
+
+- `applied.json` stores portable paths so **Remove autofix** still works after reinstall/container change; legacy absolute paths are remapped.

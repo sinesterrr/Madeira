@@ -1048,6 +1048,118 @@ enum AutofixActions {
         return try? JSONDecoder().decode(AutofixAppliedState.self, from: data)
     }
 
+    // MARK: Portable applied-state paths
+
+    /// Resolve a stored drive-relative path (or a legacy absolute path containing
+    /// `/drive_c/`) against the current container's drive_c. This keeps applied.json
+    /// valid after reinstall/container UUID changes.
+    private static func resolvePortableDriveTarget(_ raw: String, entry: LibraryEntry) -> URL? {
+        let drive = LibraryModel.drive.standardizedFileURL.resolvingSymlinksInPath()
+        let prefix = drive.path.hasSuffix("/") ? drive.path : drive.path + "/"
+        var path = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+        guard !path.isEmpty else { return nil }
+        let lower = path.lowercased()
+        if path.hasPrefix("/") {
+            guard let range = path.range(of: "/drive_c/") else { return nil }
+            path = String(path[range.upperBound...])
+        } else if lower.hasPrefix("c:/") {
+            path = String(path.dropFirst(3))
+        }
+        guard let safe = AutofixJSON.safeRelativePath(path), !safe.isEmpty,
+              let url = AutofixJSON.relativeURL(base: drive, path: safe)?.standardizedFileURL else { return nil }
+        guard url.path.hasPrefix(prefix), url.path != drive.path else { return nil }
+        return url
+    }
+
+    private static func resolveAppliedTarget(_ applied: AutofixAppliedEntry, entry: LibraryEntry) -> URL? {
+        let fm = FileManager.default
+        switch applied.kind {
+        case "game_config":
+            // Portable entries store entry.windowsPath as their key; resolve the
+            // current container's hashed Application Support config path.
+            if let url = GameProfile(windowsPath: entry.windowsPath).url { return url }
+            if applied.target.hasPrefix("/"), fm.fileExists(atPath: applied.target) {
+                return URL(fileURLWithPath: applied.target)
+            }
+            return nil
+        case "global_config":
+            if let url = MadeiraConfig.url { return url }
+            if applied.target.hasPrefix("/"), fm.fileExists(atPath: applied.target) {
+                return URL(fileURLWithPath: applied.target)
+            }
+            return nil
+        default:
+            if let url = resolvePortableDriveTarget(applied.target, entry: entry) { return url }
+            if applied.target.hasPrefix("/") {
+                let legacy = URL(fileURLWithPath: applied.target)
+                if fm.fileExists(atPath: legacy.path) || isSymlink(legacy) { return legacy }
+            }
+            return nil
+        }
+    }
+
+    /// Convert a stored backup path (relative to backupRoot, or a legacy absolute
+    /// path from an older container) into a path under the current backupRoot.
+    private static func backupRelativePath(_ raw: String) -> String? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+        guard !normalized.isEmpty else { return nil }
+        if normalized.hasPrefix("/") {
+            if let range = normalized.range(of: "/backups/") {
+                let tail = String(normalized[range.upperBound...])
+                let parts = tail.split(separator: "/").map(String.init)
+                let relativeParts = parts.count > 1 ? Array(parts.dropFirst()) : parts
+                return relativeParts.isEmpty ? nil : relativeParts.joined(separator: "/")
+            }
+            return URL(fileURLWithPath: normalized).lastPathComponent
+        }
+        if normalized.lowercased().hasPrefix("c:/") {
+            let tail = String(normalized.dropFirst(3))
+            if let range = tail.range(of: "backups/") {
+                let after = String(tail[range.upperBound...])
+                let parts = after.split(separator: "/").map(String.init)
+                let relativeParts = parts.count > 1 ? Array(parts.dropFirst()) : parts
+                return relativeParts.isEmpty ? nil : relativeParts.joined(separator: "/")
+            }
+        }
+        return normalized
+    }
+
+    private static func resolveAppliedBackup(_ applied: AutofixAppliedEntry, entry: LibraryEntry) -> URL? {
+        let fm = FileManager.default
+        let root = backupRoot(entry: entry).standardizedFileURL
+        let raw = applied.backup
+        var mapped: URL?
+        if let relative = backupRelativePath(raw), let safe = AutofixJSON.safeRelativePath(relative), !safe.isEmpty {
+            mapped = AutofixJSON.relativeURL(base: root, path: safe)?.standardizedFileURL
+        }
+        if let mapped, fm.fileExists(atPath: mapped.path) { return mapped }
+        // Legacy absolute backup that still exists in the current container.
+        if raw.hasPrefix("/") {
+            let old = URL(fileURLWithPath: raw)
+            if fm.fileExists(atPath: old.path) { return old }
+        }
+        return mapped
+    }
+
+    private static func rollbackAppliedEntries(_ entries: [AutofixAppliedEntry], entry: LibraryEntry) {
+        let fm = FileManager.default
+        for applied in entries.reversed() {
+            guard let target = resolveAppliedTarget(applied, entry: entry) else { continue }
+            if applied.kind == "created" {
+                if fm.fileExists(atPath: target.path) || isSymlink(target) {
+                    try? fm.removeItem(at: target)
+                }
+            } else if applied.kind == "file" || applied.kind == "game_config" {
+                guard let backup = resolveAppliedBackup(applied, entry: entry), fm.fileExists(atPath: backup.path) else { continue }
+                try? replaceFile(target: target, with: backup)
+            } else if applied.kind == "global_config" {
+                guard let backup = resolveAppliedBackup(applied, entry: entry), let data = try? Data(contentsOf: backup) else { continue }
+                try? data.write(to: target, options: .atomic)
+                _ = MadeiraConfig.set("__autofix_noop__", nil)
+            }
+        }
+    }
+
     private static func backupTextFile(_ text: String, entry: LibraryEntry, name: String) -> String? {
         let root = backupRoot(entry: entry)
         do {
@@ -1356,7 +1468,7 @@ enum AutofixActions {
                         throw AutofixActionError.message("Autofix creates \(item.spec.path) without a source file.")
                     }
                     try createNewFile(target: item.target, with: sourceTemp)
-                    appliedEntries.append(AutofixAppliedEntry(kind: "created", target: item.target.path, backup: ""))
+                    appliedEntries.append(AutofixAppliedEntry(kind: "created", target: driveRelativePath(item.target), backup: ""))
                 } else {
                     let relativeTarget = driveRelativePath(item.target)
                     guard let backupURL = AutofixJSON.relativeURL(base: backupRootURL, path: relativeTarget) else {
@@ -1366,7 +1478,7 @@ enum AutofixActions {
                     if !fm.fileExists(atPath: backupURL.path) {
                         try fm.copyItem(at: item.target, to: backupURL)
                     }
-                    appliedEntries.append(AutofixAppliedEntry(kind: "file", target: item.target.path, backup: backupURL.path))
+                    appliedEntries.append(AutofixAppliedEntry(kind: "file", target: relativeTarget, backup: relativeTarget))
                     if let sourceTemp = item.sourceTemp {
                         try replaceFile(target: item.target, with: sourceTemp)
                     } else {
@@ -1381,7 +1493,7 @@ enum AutofixActions {
             if !manifest.configLines.isEmpty, let url = configURL {
                 let backup = backupRootURL.appendingPathComponent("game-config.cfg")
                 if !fm.fileExists(atPath: backup.path) { try configBefore.write(to: backup, atomically: true, encoding: .utf8) }
-                appliedEntries.append(AutofixAppliedEntry(kind: "game_config", target: url.path, backup: backup.path))
+                appliedEntries.append(AutofixAppliedEntry(kind: "game_config", target: entry.windowsPath, backup: "game-config.cfg"))
                 var text = configBefore
                 for line in manifest.configLines where !text.components(separatedBy: "\n").contains(line) {
                     let base = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1392,7 +1504,7 @@ enum AutofixActions {
             if !manifest.globalConfigLines.isEmpty, let url = globalURL {
                 let backup = backupRootURL.appendingPathComponent("global-madeira.cfg")
                 if !fm.fileExists(atPath: backup.path) { try globalBefore.write(to: backup, atomically: true, encoding: .utf8) }
-                appliedEntries.append(AutofixAppliedEntry(kind: "global_config", target: url.path, backup: backup.path))
+                appliedEntries.append(AutofixAppliedEntry(kind: "global_config", target: "global_config", backup: "global-madeira.cfg"))
                 var text = globalBefore
                 for line in manifest.globalConfigLines {
                     guard let eq = line.firstIndex(of: "=") else { continue }
@@ -1406,28 +1518,17 @@ enum AutofixActions {
                 }
             }
         } catch {
-            for applied in appliedEntries.reversed() {
-                let target = URL(fileURLWithPath: applied.target)
-                let backup = URL(fileURLWithPath: applied.backup)
-                if applied.kind == "created" {
-                    if fm.fileExists(atPath: target.path) || isSymlink(target) {
-                        try? fm.removeItem(at: target)
-                    }
-                } else if applied.kind == "file" || applied.kind == "game_config" {
-                    try? replaceFile(target: target, with: backup)
-                } else if applied.kind == "global_config" {
-                    if let data = try? Data(contentsOf: backup) {
-                        try? data.write(to: target, options: .atomic)
-                        _ = MadeiraConfig.set("__autofix_noop__", nil)
-                    }
-                }
-            }
+            rollbackAppliedEntries(appliedEntries, entry: entry)
             throw error
         }
 
         let state = AutofixAppliedState(autofixID: manifest.id, title: manifest.title, gameID: entry.id.uuidString, gameTitle: entry.title, appliedAt: Date().timeIntervalSince1970, entries: appliedEntries)
-        if let data = try? JSONEncoder().encode(state) {
-            try? data.write(to: appliedStateURL(entry: entry), options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: appliedStateURL(entry: entry), options: .atomic)
+        } catch {
+            rollbackAppliedEntries(appliedEntries, entry: entry)
+            throw error
         }
         AutofixLog.event("applied autofix \(manifest.id) to \(entry.title): \(appliedEntries.count) item(s)")
         return [
@@ -1436,8 +1537,8 @@ enum AutofixActions {
             "title": manifest.title,
             "game": entry.title,
             "backup_folder": backupRootURL.path,
-            "files": appliedEntries.filter { $0.kind == "file" || $0.kind == "created" }.map { driveRelativePath(URL(fileURLWithPath: $0.target)) },
-            "created_files": appliedEntries.filter { $0.kind == "created" }.map { driveRelativePath(URL(fileURLWithPath: $0.target)) },
+            "files": appliedEntries.filter { $0.kind == "file" || $0.kind == "created" }.map { $0.target },
+            "created_files": appliedEntries.filter { $0.kind == "created" }.map { $0.target },
             "config_changed": manifest.configLines.count > 0,
             "global_config_changed": manifest.globalConfigLines.count > 0,
             "note": "Autofix applied. Originals are backed up in drive_c/backups/\(safeGameName(entry.title)); created files are deleted by Remove autofix.",
@@ -1453,27 +1554,28 @@ enum AutofixActions {
         var restored: [String] = []
         var deleted: [String] = []
         for applied in state.entries.reversed() {
-            let target = URL(fileURLWithPath: applied.target)
+            guard let target = resolveAppliedTarget(applied, entry: entry) else {
+                throw AutofixActionError.message("Cannot resolve target for \(applied.kind) entry: \(applied.target).")
+            }
             if applied.kind == "created" {
                 if fm.fileExists(atPath: target.path) || isSymlink(target) {
                     try? fm.removeItem(at: target)
-                    deleted.append(applied.target)
+                    deleted.append(target.path)
                 }
                 continue
             }
-            let backup = URL(fileURLWithPath: applied.backup)
-            guard fm.fileExists(atPath: backup.path) else {
-                throw AutofixActionError.message("Backup is missing for \(applied.target); cannot restore originals.")
+            guard let backup = resolveAppliedBackup(applied, entry: entry), fm.fileExists(atPath: backup.path) else {
+                throw AutofixActionError.message("Backup is missing for \(target.path); cannot restore originals.")
             }
             if applied.kind == "global_config" {
                 if let data = try? Data(contentsOf: backup) {
                     try data.write(to: target, options: .atomic)
                     _ = MadeiraConfig.set("__autofix_noop__", nil)
-                    restored.append(applied.target)
+                    restored.append(target.path)
                 }
             } else {
                 try replaceFile(target: target, with: backup)
-                restored.append(applied.target)
+                restored.append(target.path)
             }
         }
         try? fm.removeItem(at: appliedStateURL(entry: entry))
