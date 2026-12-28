@@ -217,6 +217,10 @@ autofix/
 Manifest rules:
 
 - `files[].path` is relative to the game's exe folder (or `drive_c` root if needed).
+- `source` is resolved with `relativeURL` under the autofix folder (`files/...`)
+  and must stay inside that folder.
+- The selected game folder comes from `LibraryEntry.relativePath`, including nested
+  Hydra paths such as `Hydra/<title>/.../mgsvtpp.exe`; `C:/...` targets drive_c.
 - `source` is relative to the autofix folder (`files/...`); use for files under GitHub's
   100 MB limit.
 - Larger files (e.g. 166 MB `mgsvtpp.exe`) must use `edits` instead of `source`.

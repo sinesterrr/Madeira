@@ -29,6 +29,11 @@ need('AutofixJSON.bool exists', 'static func bool(_ value: Any?) -> Bool?' in mo
 
 # Target resolution and path safety.
 need('resolveAutofixTarget exists', 'private static func resolveAutofixTarget' in actions)
+need('source URL resolves under autofix folder via relativeURL', 'AutofixJSON.relativeURL(base: folderURL, path: source)' in actions)
+need('source containment guard', 'sourceURL.path.hasPrefix(folderPrefix)' in actions)
+need('duplicate target guard', 'seenTargets.insert(targetKey).inserted' in actions)
+need('Hydra nested game folder helper', 'private static func gameFolderURL' in actions and 'Hydra/<title>' in actions)
+need('game path normalizes separators/traversal', 'gamePathComponents(entry.relativePath)' in actions and '$0 != ".."' in actions)
 need('resolveAutofixTarget checks create', 'if create {' in actions)
 need('normalizeAutofixTargetPath rejects ..', 'contains("..")' in actions)
 need('validateCreateTarget exists', 'private static func validateCreateTarget' in actions)

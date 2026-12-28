@@ -82,6 +82,10 @@ autofix/
 Rules:
 
 - `path` and `source` are relative and may not contain `..`.
+- `source` is resolved with `relativeURL` under the autofix folder (`<folder>/...`)
+  and must stay inside that folder.
+- Target paths are relative to the selected game's folder (including nested Hydra
+  paths like `Hydra/<title>/.../mgsvtpp.exe`); use `C:/...` for a `drive_c` path.
 - A file entry needs either `source` (a replacement file under `files/`) or
   `edits` (byte edits with `offset` as hex or decimal, `expect` and `replace` as
   hex bytes). Both can be used in the same manifest for existing files.

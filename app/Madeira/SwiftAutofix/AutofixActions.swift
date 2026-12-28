@@ -156,7 +156,7 @@ enum AutofixActions {
         let active = LibraryModel.shared.current != nil
         let profile = GameProfile(windowsPath: entry.windowsPath)
         let text = profile.text
-        let exeURL = LibraryModel.drive.appendingPathComponent(entry.relativePath)
+        let exeURL = gameExeURL(entry: entry)
         let applied = appliedState(entry: entry)
         var game: [String: Any] = [
             "id": entry.id.uuidString,
@@ -566,6 +566,29 @@ enum AutofixActions {
 
     // MARK: Filesystem browse and chunks
 
+    /// Normalize the selected game's relativePath (relative to drive_c) into path
+    /// components without allowing parent traversal. Hydra games live in nested folders
+    /// such as "Hydra/<title>/METAL GEAR SOLID V/mgsvtpp.exe".
+    private static func gamePathComponents(_ raw: String) -> [String] {
+        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        return normalized.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    /// Folder containing the selected executable, resolved inside drive_c.
+    private static func gameFolderURL(entry: LibraryEntry) -> URL {
+        let drive = LibraryModel.drive.standardizedFileURL.resolvingSymlinksInPath()
+        let components = gamePathComponents(entry.relativePath)
+        let folderComponents = components.dropLast()
+        let folder = folderComponents.reduce(drive) { $0.appendingPathComponent($1, isDirectory: true) }
+        return folder.standardizedFileURL
+    }
+
+    private static func gameExeURL(entry: LibraryEntry) -> URL {
+        let folder = gameFolderURL(entry: entry)
+        guard let name = gamePathComponents(entry.relativePath).last, !name.isEmpty else { return folder }
+        return folder.appendingPathComponent(name).standardizedFileURL
+    }
+
     private static func resolveGameFile(_ raw: String, entry: LibraryEntry, requireExists: Bool = true) throws -> URL {
         var path = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
         guard !path.isEmpty else { throw AutofixActionError.message("No file path was given.") }
@@ -576,7 +599,7 @@ enum AutofixActions {
             throw AutofixActionError.message("The path may not contain '..'.")
         }
         let drive = LibraryModel.drive.standardizedFileURL.resolvingSymlinksInPath()
-        let gameFolder = drive.appendingPathComponent((entry.relativePath as NSString).deletingLastPathComponent)
+        let gameFolder = gameFolderURL(entry: entry)
         let candidates = [
             gameFolder.appendingPathComponent(path).standardizedFileURL,
             drive.appendingPathComponent(path).standardizedFileURL,
@@ -667,7 +690,7 @@ enum AutofixActions {
         let normalized = try normalizeAutofixTargetPath(raw)
         let fm = FileManager.default
         let drive = LibraryModel.drive.standardizedFileURL.resolvingSymlinksInPath()
-        let gameFolder = drive.appendingPathComponent((entry.relativePath as NSString).deletingLastPathComponent).standardizedFileURL
+        let gameFolder = gameFolderURL(entry: entry)
         let candidates = normalized.explicitRoot
             ? [drive.appendingPathComponent(normalized.path).standardizedFileURL]
             : [gameFolder.appendingPathComponent(normalized.path).standardizedFileURL,
@@ -704,7 +727,7 @@ enum AutofixActions {
         let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
         let lower = normalized.lowercased()
         let drive = LibraryModel.drive.standardizedFileURL.resolvingSymlinksInPath()
-        let gameFolder = drive.appendingPathComponent((entry.relativePath as NSString).deletingLastPathComponent).standardizedFileURL.resolvingSymlinksInPath()
+        let gameFolder = gameFolderURL(entry: entry).resolvingSymlinksInPath()
         if trimmed.isEmpty || trimmed == "." { return gameFolder }
         var path = normalized
         var explicitRoot = false
@@ -746,7 +769,7 @@ enum AutofixActions {
         let fm = FileManager.default
         let drive = LibraryModel.drive.standardizedFileURL.resolvingSymlinksInPath()
         let drivePrefix = drive.path.hasSuffix("/") ? drive.path : drive.path + "/"
-        let gameFolder = drive.appendingPathComponent((entry.relativePath as NSString).deletingLastPathComponent).standardizedFileURL.resolvingSymlinksInPath()
+        let gameFolder = gameFolderURL(entry: entry).resolvingSymlinksInPath()
         var entries: [[String: Any]] = []
         var truncated = false
         var queue: [(url: URL, level: Int)] = [(url: root, level: 0)]
@@ -1076,7 +1099,7 @@ enum AutofixActions {
     }
 
     static func gameMatches(steamAppID: Int?, exe: String?, title: String?, game: String?, entry: LibraryEntry) -> Bool {
-        let selectedExe = (entry.relativePath as NSString).lastPathComponent.lowercased()
+        let selectedExe = (gamePathComponents(entry.relativePath).last ?? "").lowercased()
         var matched = false
         if let wantedSteam = steamAppID, wantedSteam > 0 {
             if let haveSteam = entry.steamAppID {
@@ -1233,10 +1256,15 @@ enum AutofixActions {
             let isNew: Bool
         }
         var prepared: [PreparedFile] = []
+        var seenTargets = Set<String>()
         for (index, spec) in manifest.files.enumerated() {
             let resolved = try resolveAutofixTarget(spec.path, entry: entry, create: spec.create, hasSource: spec.source != nil)
             let target = resolved.url
             let isNew = resolved.isNew
+            let targetKey = target.standardizedFileURL.path
+            guard seenTargets.insert(targetKey).inserted else {
+                throw AutofixActionError.message("Autofix lists the same target file more than once: \(spec.path).")
+            }
             if isNew {
                 guard spec.source != nil else {
                     throw AutofixActionError.message("Autofix creates \(spec.path) without a source file.")
@@ -1249,6 +1277,10 @@ enum AutofixActions {
             if let source = spec.source {
                 guard let sourceURL = AutofixJSON.relativeURL(base: folderURL, path: source) else {
                     throw AutofixActionError.message("Invalid autofix source path: \(source)")
+                }
+                let folderPrefix = folderURL.path.hasSuffix("/") ? folderURL.path : folderURL.path + "/"
+                guard sourceURL.path.hasPrefix(folderPrefix) else {
+                    throw AutofixActionError.message("Autofix source must stay inside the autofix folder: \(source)")
                 }
                 let data = try await fetchData(from: sourceURL)
                 let tempURL = tempRoot.appendingPathComponent("file-\(index)")
