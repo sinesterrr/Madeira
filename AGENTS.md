@@ -271,6 +271,20 @@ What each gives you:
    offsets: EN 1.0.15.3 `0x2B9C2B`, JP 1.0.15.4 `0x2B963B`, JP 1.0.15.3 `0x2B96CB`.
    One-byte patch confirmed on device; game now launches past the check.
 5. Full write-up for upstream: `/home/ubuntu/IOS/MGSV-Madeira-report.txt`.
+6. Audio/game lag fixed config-only (2026-12-28, verified on device). MGSV's audio runs
+   through Wine's builtin FAudio `xaudio2_7` by default; Microsoft's x64 XAudio2 2.7 is
+   already linked into `system32` by `WineProcessBridge.m` but `x64-ntdll-file` redirects
+   x64 `system32\xaudio2_7.dll` opens to the Wine builtin in `sysx64`, so app-local
+   copies and `voices38bk.dll` string hijacks are ignored. Working game config:
+   `env.MADEIRA_X64_NTDLL_FILE = 0` (loads the Microsoft DLL from system32),
+   `env.MADEIRA_WR_STRIP_NOEXEC = 1` (lets Microsoft XAudio2's `.data` write on its mixed
+   16 KB page; otherwise COM init hits `apartment_add_dll couldn't load` and falls back to
+   DSound), `env.MADEIRA_FEX_KUSER_INLINE = 2` (huge win: session had 17.3M Mach-exception
+   traps on `KUSER_SHARED_DATA` `0x7ffe0000`; inline check removes the trap storm),
+   `env.MADEIRA_AUDIO_LEAD_MS = 0`. Logs then show Microsoft `xaudio2_7.dll` (image
+   `0x8b000`), no `FAudio_AudioClientThread`, no DSound fallback, and smooth audio/game.
+   Published config-only autofix `mgsv-en-1.0.15.4` (commit `1d45c2a`, id in
+   `autofix/mgsv/autofix.json`); no game-file or engine changes needed.
 
 ### Lessons for upcoming failing games
 
