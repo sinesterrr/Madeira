@@ -31,6 +31,11 @@
 		A1D0A0050000000000000000 /* SwiftHydra/HydraStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0050000000000000000 /* HydraStore.swift */; };
 		A1D0A0060000000000000000 /* SwiftHydra/HydraDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0060000000000000000 /* HydraDownloader.swift */; };
 		A1D0A0070000000000000000 /* SwiftHydra/HydraViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0A0070000000000000000 /* HydraViews.swift */; };
+		A1AF10010000000000000000 /* SwiftAutofix/AutofixModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10010000000000000000 /* AutofixModels.swift */; };
+		A1AF10020000000000000000 /* SwiftAutofix/AutofixT3Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10020000000000000000 /* AutofixT3Client.swift */; };
+		A1AF10030000000000000000 /* SwiftAutofix/AutofixActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10030000000000000000 /* AutofixActions.swift */; };
+		A1AF10040000000000000000 /* SwiftAutofix/AutofixBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10040000000000000000 /* AutofixBridge.swift */; };
+		A1AF10050000000000000000 /* SwiftAutofix/AutofixSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10050000000000000000 /* AutofixSettingsView.swift */; };
 		A1007B02 /* SwiftItch/ItchAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B02 /* ItchAPI.swift */; };
 		A1007B03 /* SwiftItch/ItchArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B03 /* ItchArchive.swift */; };
 		A1007B30 /* SwiftItch/itch_7z.c in Sources */ = {isa = PBXBuildFile; fileRef = A2007B30 /* itch_7z.c */; };
@@ -430,6 +435,11 @@
 		A2D0A0050000000000000000 /* HydraStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraStore.swift"; sourceTree = "<group>"; };
 		A2D0A0060000000000000000 /* HydraDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraDownloader.swift"; sourceTree = "<group>"; };
 		A2D0A0070000000000000000 /* HydraViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftHydra/HydraViews.swift"; sourceTree = "<group>"; };
+		A2AF10010000000000000000 /* AutofixModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixModels.swift"; sourceTree = "<group>"; };
+		A2AF10020000000000000000 /* AutofixT3Client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixT3Client.swift"; sourceTree = "<group>"; };
+		A2AF10030000000000000000 /* AutofixActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixActions.swift"; sourceTree = "<group>"; };
+		A2AF10040000000000000000 /* AutofixBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixBridge.swift"; sourceTree = "<group>"; };
+		A2AF10050000000000000000 /* AutofixSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixSettingsView.swift"; sourceTree = "<group>"; };
 		A2007B02 /* ItchAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftItch/ItchAPI.swift"; sourceTree = "<group>"; };
 		A2007B03 /* ItchArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftItch/ItchArchive.swift"; sourceTree = "<group>"; };
 		A2007B30 /* itch_7z.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftItch/itch_7z.c"; sourceTree = "<group>"; };
@@ -872,6 +882,11 @@
 				A2D0A0050000000000000000 /* HydraStore.swift */,
 				A2D0A0060000000000000000 /* HydraDownloader.swift */,
 				A2D0A0070000000000000000 /* HydraViews.swift */,
+				A2AF10010000000000000000 /* AutofixModels.swift */,
+				A2AF10020000000000000000 /* AutofixT3Client.swift */,
+				A2AF10030000000000000000 /* AutofixActions.swift */,
+				A2AF10040000000000000000 /* AutofixBridge.swift */,
+				A2AF10050000000000000000 /* AutofixSettingsView.swift */,
 				A2007B02 /* ItchAPI.swift */,
 				A2007B03 /* ItchArchive.swift */,
 				A2007B30 /* itch_7z.c */,
@@ -1512,6 +1527,11 @@
 				A1D0A0050000000000000000 /* SwiftHydra/HydraStore.swift in Sources */,
 				A1D0A0060000000000000000 /* SwiftHydra/HydraDownloader.swift in Sources */,
 				A1D0A0070000000000000000 /* SwiftHydra/HydraViews.swift in Sources */,
+				A1AF10010000000000000000 /* SwiftAutofix/AutofixModels.swift in Sources */,
+				A1AF10020000000000000000 /* SwiftAutofix/AutofixT3Client.swift in Sources */,
+				A1AF10030000000000000000 /* SwiftAutofix/AutofixActions.swift in Sources */,
+				A1AF10040000000000000000 /* SwiftAutofix/AutofixBridge.swift in Sources */,
+				A1AF10050000000000000000 /* SwiftAutofix/AutofixSettingsView.swift in Sources */,
 				A1007B02 /* SwiftItch/ItchAPI.swift in Sources */,
 				A1007B03 /* SwiftItch/ItchArchive.swift in Sources */,
 				A1007B30 /* SwiftItch/itch_7z.c in Sources */,

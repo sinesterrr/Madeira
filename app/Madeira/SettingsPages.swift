@@ -11,7 +11,7 @@ import CoreHaptics
 enum SettingsPages {
     enum Page: Hashable, CaseIterable {
         case steam, gog, itch, gamejolt, epic, ea, amazon, xbox, runtimes, displayGraphics, memory, pointer, controllers, jit, signing, storage, saves, drives,
-             appearance, advanced, logs, credits, compatibility
+             appearance, advanced, logs, credits, compatibility, autofix
 
         var title: String {
             switch self {
@@ -38,6 +38,7 @@ enum SettingsPages {
             case .logs: return "Logs"
             case .credits: return "Credits"
             case .compatibility: return "Game compatibility"
+            case .autofix: return "Autofix"
             }
         }
 
@@ -66,6 +67,7 @@ enum SettingsPages {
             case .logs: return "doc.text.magnifyingglass"
             case .credits: return "heart"
             case .compatibility: return "checklist"
+            case .autofix: return "wand.and.stars"
             }
         }
 
@@ -96,6 +98,7 @@ enum SettingsPages {
             case .appearance: return rgb(0x4a8cff)
             case .credits: return rgb(0xc2415a)
             case .compatibility: return rgb(0x3f8f4f)
+            case .autofix: return rgb(0x5e5ce6)
             }
         }
 
@@ -125,6 +128,7 @@ enum SettingsPages {
             case .logs: return L("What Madeira and your games wrote while running.")
             case .credits: return L("The people and projects Madeira is built on.")
             case .compatibility: return L("How games ran when they were tested, and on which build.")
+            case .autofix: return L("Connect T3 Code to fix a game and apply autofixes.")
             }
         }
 
@@ -159,6 +163,7 @@ enum SettingsPages {
         ("This device", [.jit, .signing]),
         ("Stores", [.steam, .gog, .itch, .gamejolt, .epic, .ea, .amazon, .xbox]),
         ("Look", [.appearance]),
+        ("Autofix", [.autofix]),
         ("Help", [.logs, .advanced]),
         ("About", [.credits]),
     ]
@@ -312,6 +317,7 @@ struct SettingsPageView: View {
             }
         case .logs: LogsSection(padOpen: PadSettingsRows.on ? $padLog : nil)
         case .compatibility: CompatibilitySection()      // CompatibilityPage.swift (compat-page)
+        case .autofix: AutofixSettingsSection()
         case .credits:
             if !AppVersionInfo.inSettings { AppVersionSection() }     // VersionLine.swift (version-line); now on Settings' first page
             SettingsCreditsSection()
