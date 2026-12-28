@@ -28,9 +28,18 @@ final class AutofixCenter: ObservableObject {
     private var token = ""
     private var lastPosition: Int?
     private var currentJobID = ""
+    private let background = SteamDownloadBackground(source: "Autofix", suffix: "autofix")
+    private var keepsBackground = false
+    private var backgroundPaused = false
+    private var heartbeat = 0
 
     private init() {
         refreshAppliedState()
+        background.attach(
+            active: { [weak self] in self?.polling == true },
+            pause: { [weak self] in self?.pauseForBackground() },
+            resume: { [weak self] in self?.resumeAfterBackground() }
+        )
     }
 
     // MARK: Settings and selection
@@ -38,6 +47,7 @@ final class AutofixCenter: ObservableObject {
     func resumeIfEnabled() {
         guard AutofixSettings.enabled, !polling else { return }
         enabled = true
+        backgroundPaused = false
         startPolling()
     }
 
@@ -132,10 +142,12 @@ final class AutofixCenter: ObservableObject {
         token = settings.token
         threadID = settings.thread
         polling = true
+        backgroundPaused = false
         connected = false
         lastError = nil
         statusText = "Connecting to T3…"
         AutofixLog.event("bridge enabled")
+        startBackgroundKeepAlive()
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             guard let self = self else { return }
@@ -149,6 +161,47 @@ final class AutofixCenter: ObservableObject {
         polling = false
         connected = false
         client = nil
+        stopBackgroundKeepAlive()
+    }
+
+    private func startBackgroundKeepAlive() {
+        guard !keepsBackground else { return }
+        keepsBackground = true
+        heartbeat = 0
+        background.downloadStarted(appID: 0, name: "Autofix")
+        background.updateProgressTitle("Autofix active", subtitle: "Watching T3 thread · Madeira")
+        background.progress(doneBytes: 0, totalBytes: 10_000)
+    }
+
+    private func stopBackgroundKeepAlive() {
+        guard keepsBackground else { return }
+        keepsBackground = false
+        background.downloadEnded(appID: 0, name: "Autofix", outcome: .paused, queueEmpty: true)
+    }
+
+    private func heartbeatKeepAlive() {
+        guard keepsBackground else { return }
+        heartbeat = heartbeat >= 9999 ? 1 : heartbeat + 1
+        background.progress(doneBytes: UInt64(heartbeat), totalBytes: 10_000)
+    }
+
+    private func pauseForBackground() {
+        guard enabled else { return }
+        backgroundPaused = true
+        statusText = "Paused in background. Open Madeira to continue."
+        logActivity("Paused in background.")
+        AutofixLog.event("background time over; pausing")
+        stopPolling()
+        statusText = "Paused in background. Open Madeira to continue."
+    }
+
+    private func resumeAfterBackground() {
+        guard enabled else { return }
+        backgroundPaused = false
+        if !polling {
+            AutofixLog.event("active again; resuming T3 polling")
+            startPolling()
+        }
     }
 
     private func runLoop() async {
@@ -163,7 +216,12 @@ final class AutofixCenter: ObservableObject {
             client = newClient
             threadTitle = page.title
             connected = true
-            lastPosition = page.nextPosition
+            if let saved = AutofixSettings.cursor(for: threadID), saved >= 0, saved <= page.nextPosition {
+                lastPosition = saved
+            } else {
+                lastPosition = page.nextPosition
+                AutofixSettings.setCursor(page.nextPosition, for: threadID)
+            }
             statusText = "Connected to T3 thread."
             logActivity("Connected to T3 thread: \(page.title.isEmpty ? threadID : page.title)")
             AutofixLog.event("watching T3 thread")
@@ -180,6 +238,7 @@ final class AutofixCenter: ObservableObject {
         }
 
         while polling && !Task.isCancelled {
+            heartbeatKeepAlive()
             let startPosition = lastPosition ?? -1
             do {
                 let page = try await newClient.readThread(threadID: threadID, afterPosition: startPosition, limit: 50)
@@ -198,10 +257,12 @@ final class AutofixCenter: ObservableObject {
                         if !polling || Task.isCancelled { return }
                         cursor = max(cursor, item.position)
                         lastPosition = cursor
+                        AutofixSettings.setCursor(cursor, for: threadID)
                         await handleAgentMessage(item, client: newClient)
                     } else {
                         cursor = max(cursor, item.position)
                         lastPosition = cursor
+                        AutofixSettings.setCursor(cursor, for: threadID)
                     }
                 }
                 if newItems.isEmpty {
@@ -231,8 +292,10 @@ final class AutofixCenter: ObservableObject {
         connected = false
         polling = false
         enabled = false
+        backgroundPaused = false
         AutofixSettings.enabled = false
         pollTask?.cancel()
+        stopBackgroundKeepAlive()
         AutofixLog.event("failed: \(message)")
         logActivity("Failed: \(message)")
     }
@@ -255,9 +318,11 @@ final class AutofixCenter: ObservableObject {
         if activity.count > 60 { activity.removeFirst(activity.count - 60) }
     }
 
-    // MARK: Begin fixing
+    // MARK: Watching and manual begin message
 
-    func beginFixing() async {
+    /// Start polling and the background keep-alive without messaging T3. Safe to call
+    /// on app launch, reconnect or after the app was restarted.
+    func startWatching() async {
         if !polling {
             guard loadSettings() != nil else { return }
             startPolling()
@@ -265,6 +330,15 @@ final class AutofixCenter: ObservableObject {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
+        if connected, lastError == nil {
+            statusText = "Autofix active — waiting for T3."
+        }
+    }
+
+    /// Send the one-time [MADEIRA_AUTOFIX_START] message for the selected game. Only
+    /// called from the separate UI button; never from resume/start/reconnect paths.
+    func sendBeginFixingMessage() async {
+        await startWatching()
         guard let client, connected else {
             if lastError == nil { lastError = "T3 is not connected yet." }
             return
@@ -287,7 +361,8 @@ final class AutofixCenter: ObservableObject {
             "available_actions": AutofixActions.names,
             "autofix_catalog_url": AutofixSettings.catalogURL,
             "autofix_repo_folder": "Madeira/autofix/ (commit and push to GitHub main before refresh_autofixes)",
-            "protocol": "Reply with a message containing AUTOFIX_ACTION followed by one JSON object, e.g.\nAUTOFIX_ACTION\n{\"action\":\"get_logs\",\"arguments\":{\"lines\":250}}\nMadeira answers with AUTOFIX_TOOL_RESULT and attachments in this same thread. Use get_game_info, list_files, upload_file, screenshot, run_game, stop_game, wait_game, configs and autofixes as needed. Once the game works, remove_autofix restores originals; keep the finished autofix in GitHub autofix/ and reply with a short summary.",
+            "agents_md": "Madeira/autofix/AGENTS.md — read this first for all AutoFix tools, workflow and rules",
+            "protocol": "Reply with a message containing AUTOFIX_ACTION followed by one JSON object, e.g.\nAUTOFIX_ACTION\n{\"action\":\"get_logs\",\"arguments\":{\"lines\":250}}\nMadeira answers with AUTOFIX_TOOL_RESULT and attachments in this same thread. Use get_game_info, list_files, upload_file, screenshot, run_game, stop_game, wait_game, configs and autofixes as needed. Never modify engine/Wine/FEX/DXMT code: always fix the game's own files/config. Once the game works, remove_autofix restores originals; keep the finished autofix in GitHub autofix/ and reply with a short summary.",
             "instructions": AutofixActions.instructions,
         ]
         let message = "[MADEIRA_AUTOFIX_START]\n" + AutofixJSON.prettyString(payload)

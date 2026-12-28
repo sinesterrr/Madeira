@@ -102,7 +102,7 @@ struct AutofixSettingsSection: View {
         } header: {
             Text("T3 Code")
         } footer: {
-            Text("Open a thread in T3 Code, paste its link or ID here, paste a scoped T3 bearer token once, then Save & Connect. Madeira connects only to that thread over HTTPS.")
+            Text("Open a thread in T3 Code, paste its link or ID here, paste a scoped T3 bearer token once, then Save & Connect. Madeira keeps watching that thread in the background while Autofix is active. T3 reads Madeira/autofix/AGENTS.md for the AutoFix tool list.")
         }
         .onAppear {
             endpoint = AutofixSettings.endpoint
@@ -157,13 +157,34 @@ struct AutofixSettingsSection: View {
                 Button {
                     Task {
                         busy = true
-                        await center.beginFixing()
+                        await center.startWatching()
                         busy = false
                     }
                 } label: {
-                    Label("Begin fixing", systemImage: "wrench.and.screwdriver")
+                    Label(center.connected ? "Autofix running" : "Start Autofix", systemImage: "play.circle")
                 }
                 .disabled(busy || center.busy || center.selectedGameID.isEmpty)
+
+                Button {
+                    Task {
+                        busy = true
+                        actionError = ""
+                        await center.sendBeginFixingMessage()
+                        busy = false
+                        if let error = center.lastError, !error.isEmpty {
+                            actionError = error
+                        } else {
+                            actionMessage = "Begin fixing message sent to T3."
+                        }
+                    }
+                } label: {
+                    Label("Send begin fixing message", systemImage: "paperplane")
+                }
+                .disabled(busy || center.busy || center.selectedGameID.isEmpty || !center.connected)
+
+                Text("Send begin fixing message only once when starting a new game. Restarting or reconnecting Madeira never sends it automatically.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if !center.connected {
                     Text("Connect T3 first.")
                         .font(.caption)

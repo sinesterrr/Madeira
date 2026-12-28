@@ -565,6 +565,16 @@ and config/global config lines. Applying backs originals up to
 T3 test loop: commit+push the autofix, send `refresh_autofixes`/`apply_autofix`, test,
 then `remove_autofix` to revert phone files before publishing the final autofix.
 
-Upstream hooks are only `SettingsPages.swift` (Autofix page + own group so Help stays
-`.logs, .advanced`) and `project.pbxproj` (5 flat `SwiftAutofix/<file>.swift` refs).
+Upstream hooks are `SettingsPages.swift` (Autofix page + own group so Help stays
+`.logs, .advanced`), `project.pbxproj` (5 flat `SwiftAutofix/<file>.swift` refs), and
+one `MadeiraApp.swift` `.onAppear` call to `AutofixCenter.shared.resumeIfEnabled()` so
+an enabled session reconnects after an app restart.
+
+`Start Autofix` only connects/polls and keeps the app alive in the background through
+`SteamDownloadBackground(source: "Autofix", suffix: "autofix")` (iOS 26 notch continued
+processing + BackgroundRun audio fallback). `Send begin fixing message` is a separate
+manual button; restart/reconnect never sends `[MADEIRA_AUTOFIX_START]`. The T3 thread
+cursor is persisted per thread in UserDefaults, so restarting resumes without skipping
+new `AUTOFIX_ACTION`s or replaying old ones. The full agent guide for T3 is
+`autofix/AGENTS.md` (hard rule: never change engine/Wine/FEX/DXMT; fix game files/config).
 `autofix/index.json` is the empty catalog until T3 publishes a game autofix.

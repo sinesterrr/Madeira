@@ -73,11 +73,14 @@ enum AutofixActions {
       {"action":"apply_autofix","arguments":{"id":"optional autofix id"}}
       {"action":"remove_autofix","arguments":{}}
     Notes:
+    - Read Madeira/autofix/AGENTS.md first: it lists every AutoFix tool, the manifest format and the rules.
+    - NEVER change engine/Wine/FEX/DXMT code or files. Always fix the game's own exe/DLL/config so the game is compatible.
     - Game files are under drive_c; path "" is the selected game folder, path "C:\\" is drive_c root.
     - upload_file sends one raw chunk up to 32 MiB as a T3 attachment. Request one chunk per turn and loop offset=next_offset until done=true.
     - Autofixes live in GitHub folder autofix/ (commit and push first). T3 can write/update the autofix there, call refresh_autofixes, apply_autofix to test, then remove_autofix to restore originals. Originals are backed up to drive_c/backups/<GameName>/.
     - Call the finished result an autofix in messages to the user.
     - Screenshots and logs arrive as T3 attachments. Stop the game before applying/removing an autofix.
+    - The user sends [MADEIRA_AUTOFIX_START] manually once for a new game. Do not expect or request repeated start messages; keep using AUTOFIX_ACTION/AUTOFIX_TOOL_RESULT in this thread.
     """
 
     // MARK: Entry
@@ -591,6 +594,111 @@ enum AutofixActions {
         throw AutofixActionError.message("File not found under this game's folder or drive_c: \(raw)")
     }
 
+    private static func isSymlink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+
+    private static func normalizeAutofixTargetPath(_ raw: String) throws -> (path: String, explicitRoot: Bool) {
+        var path = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+        guard !path.isEmpty else { throw AutofixActionError.message("No file path was given.") }
+        let lower = path.lowercased()
+        var explicitRoot = false
+        if lower == "c:" || lower == "c:/" {
+            throw AutofixActionError.message("Autofix target must name a file, not drive_c root.")
+        }
+        if lower.hasPrefix("c:/") {
+            explicitRoot = true
+            path = String(path.dropFirst(3))
+        } else if path.hasPrefix("/") {
+            path = String(path.dropFirst())
+        }
+        guard !path.isEmpty else { throw AutofixActionError.message("No file path was given.") }
+        guard !path.split(separator: "/").contains("..") else {
+            throw AutofixActionError.message("The path may not contain '..'.")
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, let safe = AutofixJSON.safeRelativePath(parts.joined(separator: "/")), !safe.isEmpty else {
+            throw AutofixActionError.message("Invalid autofix target path: \(raw)")
+        }
+        return (safe, explicitRoot)
+    }
+
+    private static func validateCreateTarget(_ target: URL, drive: URL) throws {
+        let fm = FileManager.default
+        let prefix = drive.path.hasSuffix("/") ? drive.path : drive.path + "/"
+        let targetPath = target.standardizedFileURL.path
+        guard targetPath.hasPrefix(prefix), targetPath != drive.path else {
+            throw AutofixActionError.message("Autofix create target is outside drive_c: \(target.lastPathComponent)")
+        }
+        let relative = String(targetPath.dropFirst(prefix.count))
+        let parts = relative.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { throw AutofixActionError.message("Autofix create target is invalid.") }
+        let relativePath = parts.joined(separator: "/")
+        var current = drive
+        for (index, part) in parts.enumerated() {
+            current.appendPathComponent(part)
+            if isSymlink(current) {
+                throw AutofixActionError.message("Autofix create path may not use a symbolic link: \(relativePath)")
+            }
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: current.path, isDirectory: &isDir)
+            if index == parts.count - 1 {
+                if exists {
+                    if isDir.boolValue {
+                        throw AutofixActionError.message("Autofix create target is a directory: \(relativePath)")
+                    }
+                    throw AutofixActionError.message("Autofix create target already exists: \(relativePath)")
+                }
+            } else if exists && !isDir.boolValue {
+                throw AutofixActionError.message("Autofix create parent is not a directory: \(relativePath)")
+            }
+        }
+        let resolvedParent = target.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        guard resolvedParent.path.hasPrefix(prefix) || resolvedParent.path == drive.path else {
+            throw AutofixActionError.message("Autofix create path escapes drive_c: \(relativePath)")
+        }
+    }
+
+    /// Resolve an autofix file target. Existing files are replaced/edited as before.
+    /// A missing target with `source` (or explicit `create: true`) becomes a new file
+    /// inside the selected game folder (or drive_c with `C:/...`); create paths reject
+    /// `..`, directories and symlinks/symlink escapes.
+    private static func resolveAutofixTarget(_ raw: String, entry: LibraryEntry, create: Bool, hasSource: Bool) throws -> (url: URL, isNew: Bool) {
+        let normalized = try normalizeAutofixTargetPath(raw)
+        let fm = FileManager.default
+        let drive = LibraryModel.drive.standardizedFileURL.resolvingSymlinksInPath()
+        let gameFolder = drive.appendingPathComponent((entry.relativePath as NSString).deletingLastPathComponent).standardizedFileURL
+        let candidates = normalized.explicitRoot
+            ? [drive.appendingPathComponent(normalized.path).standardizedFileURL]
+            : [gameFolder.appendingPathComponent(normalized.path).standardizedFileURL,
+               drive.appendingPathComponent(normalized.path).standardizedFileURL]
+        let prefix = drive.path.hasSuffix("/") ? drive.path : drive.path + "/"
+        if create {
+            for candidate in candidates {
+                var isDir: ObjCBool = false
+                if isSymlink(candidate) || fm.fileExists(atPath: candidate.path, isDirectory: &isDir) {
+                    throw AutofixActionError.message("Autofix create target already exists: \(normalized.path)")
+                }
+            }
+            let target = candidates[0]
+            try validateCreateTarget(target, drive: drive)
+            return (target, true)
+        }
+        for candidate in candidates {
+            let resolved = candidate.resolvingSymlinksInPath()
+            guard resolved.path.hasPrefix(prefix) else { continue }
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: resolved.path, isDirectory: &isDirectory), !isDirectory.boolValue else { continue }
+            return (resolved, false)
+        }
+        guard hasSource else {
+            throw AutofixActionError.message("File not found under this game's folder or drive_c: \(raw)")
+        }
+        let target = candidates[0]
+        try validateCreateTarget(target, drive: drive)
+        return (target, true)
+    }
+
     private static func resolveDirectory(_ raw: String, entry: LibraryEntry) throws -> URL {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
@@ -1024,6 +1132,25 @@ enum AutofixActions {
         }
     }
 
+    private static func createNewFile(target: URL, with source: URL) throws {
+        let fm = FileManager.default
+        let dir = target.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let temp = dir.appendingPathComponent(".autofix-create-\(UUID().uuidString).tmp")
+        try fm.copyItem(at: source, to: temp)
+        do {
+            try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: temp.path)
+            if isSymlink(target) || fm.fileExists(atPath: target.path) {
+                throw AutofixActionError.message("Autofix create target already exists: \(target.lastPathComponent)")
+            }
+            try fm.moveItem(at: temp, to: target)
+            try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+        } catch {
+            try? fm.removeItem(at: temp)
+            throw error
+        }
+    }
+
     private static func sha256File(_ url: URL) async throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -1103,10 +1230,21 @@ enum AutofixActions {
             let spec: AutofixFileSpec
             let target: URL
             let sourceTemp: URL?
+            let isNew: Bool
         }
         var prepared: [PreparedFile] = []
         for (index, spec) in manifest.files.enumerated() {
-            let target = try resolveGameFile(spec.path, entry: entry)
+            let resolved = try resolveAutofixTarget(spec.path, entry: entry, create: spec.create, hasSource: spec.source != nil)
+            let target = resolved.url
+            let isNew = resolved.isNew
+            if isNew {
+                guard spec.source != nil else {
+                    throw AutofixActionError.message("Autofix creates \(spec.path) without a source file.")
+                }
+                guard spec.edits.isEmpty else {
+                    throw AutofixActionError.message("New autofix file \(spec.path) cannot use byte edits; use source.")
+                }
+            }
             var sourceTemp: URL?
             if let source = spec.source {
                 guard let sourceURL = AutofixJSON.relativeURL(base: folderURL, path: source) else {
@@ -1123,12 +1261,21 @@ enum AutofixActions {
                 }
                 sourceTemp = tempURL
             }
-            prepared.append(PreparedFile(spec: spec, target: target, sourceTemp: sourceTemp))
+            prepared.append(PreparedFile(spec: spec, target: target, sourceTemp: sourceTemp, isNew: isNew))
         }
 
         // Validate original hashes/edits before touching anything.
         for item in prepared {
             let spec = item.spec
+            if item.isNew {
+                if let wanted = spec.expectedOriginalSHA256, !wanted.isEmpty {
+                    throw AutofixActionError.message("New autofix file \(spec.path) cannot specify expected_original_sha256.")
+                }
+                guard item.sourceTemp != nil else {
+                    throw AutofixActionError.message("Autofix creates \(spec.path) without a source file.")
+                }
+                continue
+            }
             let originalHash = try await sha256File(item.target)
             if let wanted = spec.expectedOriginalSHA256, !wanted.isEmpty {
                 guard originalHash == wanted else {
@@ -1172,19 +1319,27 @@ enum AutofixActions {
 
         do {
             for item in prepared {
-                let relativeTarget = driveRelativePath(item.target)
-                guard let backupURL = AutofixJSON.relativeURL(base: backupRootURL, path: relativeTarget) else {
-                    throw AutofixActionError.message("Invalid backup path for \(item.target.lastPathComponent).")
-                }
-                try fm.createDirectory(at: backupURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if !fm.fileExists(atPath: backupURL.path) {
-                    try fm.copyItem(at: item.target, to: backupURL)
-                }
-                appliedEntries.append(AutofixAppliedEntry(kind: "file", target: item.target.path, backup: backupURL.path))
-                if let sourceTemp = item.sourceTemp {
-                    try replaceFile(target: item.target, with: sourceTemp)
+                if item.isNew {
+                    guard let sourceTemp = item.sourceTemp else {
+                        throw AutofixActionError.message("Autofix creates \(item.spec.path) without a source file.")
+                    }
+                    try createNewFile(target: item.target, with: sourceTemp)
+                    appliedEntries.append(AutofixAppliedEntry(kind: "created", target: item.target.path, backup: ""))
                 } else {
-                    try applyEdits(target: item.target, edits: item.spec.edits)
+                    let relativeTarget = driveRelativePath(item.target)
+                    guard let backupURL = AutofixJSON.relativeURL(base: backupRootURL, path: relativeTarget) else {
+                        throw AutofixActionError.message("Invalid backup path for \(item.target.lastPathComponent).")
+                    }
+                    try fm.createDirectory(at: backupURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if !fm.fileExists(atPath: backupURL.path) {
+                        try fm.copyItem(at: item.target, to: backupURL)
+                    }
+                    appliedEntries.append(AutofixAppliedEntry(kind: "file", target: item.target.path, backup: backupURL.path))
+                    if let sourceTemp = item.sourceTemp {
+                        try replaceFile(target: item.target, with: sourceTemp)
+                    } else {
+                        try applyEdits(target: item.target, edits: item.spec.edits)
+                    }
                 }
                 let after = try await sha256File(item.target)
                 if let wanted = item.spec.expectedResultSHA256, !wanted.isEmpty, after != wanted {
@@ -1222,7 +1377,11 @@ enum AutofixActions {
             for applied in appliedEntries.reversed() {
                 let target = URL(fileURLWithPath: applied.target)
                 let backup = URL(fileURLWithPath: applied.backup)
-                if applied.kind == "file" || applied.kind == "game_config" {
+                if applied.kind == "created" {
+                    if fm.fileExists(atPath: target.path) || isSymlink(target) {
+                        try? fm.removeItem(at: target)
+                    }
+                } else if applied.kind == "file" || applied.kind == "game_config" {
                     try? replaceFile(target: target, with: backup)
                 } else if applied.kind == "global_config" {
                     if let data = try? Data(contentsOf: backup) {
@@ -1245,10 +1404,11 @@ enum AutofixActions {
             "title": manifest.title,
             "game": entry.title,
             "backup_folder": backupRootURL.path,
-            "files": appliedEntries.filter { $0.kind == "file" }.map { driveRelativePath(URL(fileURLWithPath: $0.target)) },
+            "files": appliedEntries.filter { $0.kind == "file" || $0.kind == "created" }.map { driveRelativePath(URL(fileURLWithPath: $0.target)) },
+            "created_files": appliedEntries.filter { $0.kind == "created" }.map { driveRelativePath(URL(fileURLWithPath: $0.target)) },
             "config_changed": manifest.configLines.count > 0,
             "global_config_changed": manifest.globalConfigLines.count > 0,
-            "note": "Autofix applied. Originals are backed up in drive_c/backups/\(safeGameName(entry.title)).",
+            "note": "Autofix applied. Originals are backed up in drive_c/backups/\(safeGameName(entry.title)); created files are deleted by Remove autofix.",
         ]
     }
 
@@ -1259,8 +1419,16 @@ enum AutofixActions {
         }
         let fm = FileManager.default
         var restored: [String] = []
+        var deleted: [String] = []
         for applied in state.entries.reversed() {
             let target = URL(fileURLWithPath: applied.target)
+            if applied.kind == "created" {
+                if fm.fileExists(atPath: target.path) || isSymlink(target) {
+                    try? fm.removeItem(at: target)
+                    deleted.append(applied.target)
+                }
+                continue
+            }
             let backup = URL(fileURLWithPath: applied.backup)
             guard fm.fileExists(atPath: backup.path) else {
                 throw AutofixActionError.message("Backup is missing for \(applied.target); cannot restore originals.")
@@ -1277,7 +1445,7 @@ enum AutofixActions {
             }
         }
         try? fm.removeItem(at: appliedStateURL(entry: entry))
-        AutofixLog.event("removed autofix \(state.autofixID) from \(entry.title); restored \(restored.count) item(s)")
+        AutofixLog.event("removed autofix \(state.autofixID) from \(entry.title); restored \(restored.count) item(s), deleted \(deleted.count) created item(s)")
         return [
             "ok": true,
             "removed": true,
@@ -1285,6 +1453,7 @@ enum AutofixActions {
             "title": state.title,
             "game": entry.title,
             "restored": restored,
+            "deleted": deleted,
             "backup_folder": backupRoot(entry: entry).path,
         ]
     }

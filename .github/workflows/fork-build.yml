@@ -79,6 +79,9 @@ jobs:
           PY
           grep -m4 -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' app/Madeira.xcodeproj/project.pbxproj || true
 
+      - name: Autofix checks
+        run: python3 tests/host/check-autofix.py
+
       - name: SDK input key
         id: sdk
         run: bash tools/build/ci-input-key.sh

@@ -124,6 +124,7 @@ struct MadeiraApp: App {
                     DiscordLink.shared.renewIfDue()               // (discord-link) linked players only, at most weekly (DiscordLink.swift)
                     KillList.refresh()                            // (kill-list) newest signed list of switches to keep off (KillList.swift)
                     IPadTestHooks.exportAtStart()                 // (ipad-test-hooks) iPad test build only (SavesAndShortcuts.swift)
+                    AutofixCenter.shared.resumeIfEnabled()        // fork-only Autofix: reconnect/poll without sending the begin message
                 }
                 // madeira://jit-network/... (the Madeira JIT shortcut returning, JITNetwork.swift),
                 // else a shared game setup (a .madeirasetup file or madeira://setup?d=..., GameSetupShare.swift),

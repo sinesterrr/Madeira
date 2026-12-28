@@ -62,6 +62,24 @@ enum AutofixSettings {
         set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
     }
 
+    private static func cursorKey(_ threadID: String) -> String {
+        "madeira.autofix.position." + threadID
+    }
+
+    /// Last T3 thread position this app processed, persisted so an app restart resumes
+    /// the same thread without replaying old messages or skipping new AUTOFIX_ACTIONs.
+    static func cursor(for threadID: String) -> Int? {
+        guard !threadID.isEmpty else { return nil }
+        let key = cursorKey(threadID)
+        guard UserDefaults.standard.object(forKey: key) != nil else { return nil }
+        return UserDefaults.standard.integer(forKey: key)
+    }
+
+    static func setCursor(_ position: Int, for threadID: String) {
+        guard !threadID.isEmpty else { return }
+        UserDefaults.standard.set(position, forKey: cursorKey(threadID))
+    }
+
     static func normalizedThreadID(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -155,6 +173,19 @@ enum AutofixJSON {
             let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.lowercased().hasPrefix("0x") { return Int(trimmed.dropFirst(2), radix: 16) }
             return Int(trimmed)
+        }
+        return nil
+    }
+
+    static func bool(_ value: Any?) -> Bool? {
+        if let b = value as? Bool { return b }
+        if let n = value as? NSNumber { return n.boolValue }
+        if let s = value as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "1", "true", "yes": return true
+            case "0", "false", "no": return false
+            default: return nil
+            }
         }
         return nil
     }
@@ -282,6 +313,9 @@ struct AutofixFileSpec {
     let expectedOriginalSHA256: String?
     let expectedResultSHA256: String?
     let edits: [AutofixEditSpec]
+    /// New-file autofix entry: the target must not exist yet (an explicit `create: true`).
+    /// A missing target with `source` is also treated as a create (implicit).
+    let create: Bool
 }
 
 struct AutofixManifest {
@@ -339,6 +373,7 @@ struct AutofixManifest {
             }
             let expectedOriginal = AutofixJSON.string(dict["expected_original_sha256"]) ?? AutofixJSON.string(dict["original_sha256"])
             let expectedResult = AutofixJSON.string(dict["expected_result_sha256"]) ?? AutofixJSON.string(dict["result_sha256"])
+            let create = AutofixJSON.bool(dict["create"]) ?? false
             var edits: [AutofixEditSpec] = []
             for rawEdit in dict["edits"] as? [Any] ?? [] {
                 guard let edit = rawEdit as? [String: Any],
@@ -348,7 +383,9 @@ struct AutofixManifest {
                 edits.append(AutofixEditSpec(offset: offset, expect: expect, replace: replace))
             }
             guard source != nil || !edits.isEmpty else { return nil }
-            files.append(AutofixFileSpec(path: path, source: source, expectedOriginalSHA256: expectedOriginal?.lowercased(), expectedResultSHA256: expectedResult?.lowercased(), edits: edits))
+            // New files are created only from a replacement source; hex edits need an existing file.
+            if create && (source == nil || !edits.isEmpty) { return nil }
+            files.append(AutofixFileSpec(path: path, source: source, expectedOriginalSHA256: expectedOriginal?.lowercased(), expectedResultSHA256: expectedResult?.lowercased(), edits: edits, create: create))
         }
         let configLines = (object["config"] as? [Any] ?? []).compactMap { AutofixJSON.string($0) }
         let globalLines = (object["global_config"] as? [Any] ?? []).compactMap { AutofixJSON.string($0) }
