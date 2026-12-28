@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "autofix-create-test",
+  "title": "Autofix new-file creation test",
+  "game": "Metal Gear Solid V",
+  "folder": "test-create",
+  "steam_app_id": 287700,
+  "exe": "mgsvtpp.exe",
+  "description": "Temporary test autofix: creates one new file, verified by remove_autofix deletion.",
+  "files": [
+    {
+      "path": "autofix-create-test.txt",
+      "source": "files/autofix-create-test.txt",
+      "create": true,
+      "expected_result_sha256": "0fde4c89632c6feb863cb4e53918473cf3cfcda9a4d3d56a025e9506cd7b3d5c"
+    }
+  ],
+  "config": [],
+  "global_config": []
+}

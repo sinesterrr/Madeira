@@ -10,6 +10,16 @@
       "exe": "mgsvtpp.exe",
       "files": [],
       "description": "MGSV audio/game lag fix (config only): load Microsoft x64 XAudio2 2.7 instead of Wine FAudio (MADEIRA_X64_NTDLL_FILE=0), let its data page be writable (MADEIRA_WR_STRIP_NOEXEC=1), avoid the per-access KUSER_SHARED_DATA Mach-exception storm (MADEIRA_FEX_KUSER_INLINE=2), and set MADEIRA_AUDIO_LEAD_MS=0."
+    },
+    {
+      "id": "autofix-create-test",
+      "title": "Autofix new-file creation test",
+      "game": "Metal Gear Solid V",
+      "folder": "test-create",
+      "steam_app_id": 287700,
+      "exe": "mgsvtpp.exe",
+      "files": ["autofix-create-test.txt"],
+      "description": "Temporary test autofix: creates one new file, verified by remove_autofix deletion."
     }
   ]
 }
