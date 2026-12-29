@@ -79,6 +79,7 @@ struct HydraRootView: View {
     @State private var query = ""
     @State private var showSettings = false
     @State private var showDownloads = false
+    @State private var showDirectLink = false
     @State private var selectedGameID: String?
 
     private var activeDownloadCount: Int {
@@ -110,7 +111,7 @@ struct HydraRootView: View {
                 if !store.status.isEmpty {
                     Text(store.status).font(.subheadline).foregroundStyle(.secondary)
                 }
-                Text("Downloads are unzipped into drive_c/Hydra. Add the game manually in Madeira. Tap the download button next to the gear to see all Hydra downloads and progress.")
+                Text("Downloads are unzipped into drive_c/Hydra. Add the game manually in Madeira. Use the link button to download any file link; archives are extracted and removed, other files are kept in drive_c/Hydra. Tap the download button next to the gear to see all Hydra downloads and progress.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if store.sources.isEmpty {
@@ -137,6 +138,10 @@ struct HydraRootView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showDirectLink = true } label: {
+                    Image(systemName: "link.badge.plus")
+                }
+                .accessibilityLabel("Download a Link")
                 Button { showDownloads = true } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "arrow.down.circle")
@@ -166,6 +171,9 @@ struct HydraRootView: View {
         }
         .sheet(isPresented: $showDownloads) {
             HydraDownloadsView()
+        }
+        .sheet(isPresented: $showDirectLink) {
+            HydraDirectLinkView()
         }
         .sheet(isPresented: Binding(get: { selectedGameID != nil }, set: { if !$0 { selectedGameID = nil } })) {
             if let id = selectedGameID {
@@ -541,6 +549,51 @@ private struct HydraDownloadLinkRow: View {
             return "Torrent file link; not downloadable here."
         case .link:
             return "This link format is not supported."
+        }
+    }
+}
+
+struct HydraDirectLinkView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://… or magnet:?xt=…", text: $link)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Download") { start() }
+                        .disabled(link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let error {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("Any download link")
+                } footer: {
+                    Text("Paste a direct file link or a supported hoster link. ZIP, 7z, RAR and other archives are extracted into drive_c/Hydra and the archive file is deleted. Any other file is downloaded and kept directly in drive_c/Hydra. Torrents and hoster links use TorBox when connected.")
+                }
+            }
+            .navigationTitle("Download Link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .onChange(of: link) { _, _ in error = nil }
+        }
+    }
+
+    private func start() {
+        do {
+            try HydraDownloadCenter.shared.enqueueDirectLink(link)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

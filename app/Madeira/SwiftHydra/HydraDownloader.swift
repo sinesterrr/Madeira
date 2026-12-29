@@ -108,8 +108,9 @@ enum HydraDownloadStaging {
     /// - the shared top-level folder of a torrent is removed;
     /// - archives are deleted once unpacked (the whole temp dir is deleted by
     ///   the caller after this returns).
+    @discardableResult
     static func prepare(temp: URL, staging: URL, password: String?,
-                        progress: @escaping (UInt64, UInt64) -> Void = { _, _ in }) throws {
+                        progress: @escaping (UInt64, UInt64) -> Void = { _, _ in }) throws -> Bool {
         let fm = FileManager.default
         try? fm.removeItem(at: staging)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -152,7 +153,7 @@ enum HydraDownloadStaging {
                     }
                 }
             }
-            return
+            return true
         }
 
         // Loose files/folders (a portable game, a folder of files, or an
@@ -161,6 +162,7 @@ enum HydraDownloadStaging {
             try Task.checkCancellation()
             try move(entry, to: staging.appendingPathComponent(entry.lastPathComponent))
         }
+        return false
     }
 
     /// Removes one common top-level folder, so the game's files sit directly
@@ -460,6 +462,65 @@ final class HydraDownloadCenter: ObservableObject {
         pump()
     }
 
+    /// Manually download any pasted link. Direct links, supported hosters and
+    /// cached magnets use the same TorBox/direct pipeline as feed entries.
+    /// Non-archive files stay directly in drive_c/Hydra; archives are unpacked
+    /// into a named folder and the archive file is deleted.
+    @discardableResult
+    func enqueueDirectLink(_ raw: String) throws -> UUID {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { throw HydraError.message("Paste a download link first.") }
+        let lower = value.lowercased()
+        var title = "Download"
+        if lower.hasPrefix("magnet:") {
+            guard value.count > 8 else { throw HydraError.message("That magnet link is not valid.") }
+            let name = HydraTorBoxClient.magnetName(value) ?? "Torrent download"
+            let stem = (name as NSString).deletingPathExtension
+            title = HydraFiles.safeName(stem.isEmpty ? name : stem, fallback: "Torrent download")
+        } else {
+            guard let url = URL(string: value),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  url.host != nil else {
+                throw HydraError.message("Enter a full http(s) link or a magnet link.")
+            }
+            let name = HydraFiles.filename(from: url, fallback: "Download")
+            let stem = (name as NSString).deletingPathExtension
+            title = HydraFiles.safeName(stem.isEmpty ? name : stem, fallback: "Download")
+        }
+        let sourceID = UUID()
+        let download = HydraFeedDownload(
+            sourceID: sourceID,
+            sourceName: "Direct link",
+            index: 0,
+            title: title,
+            uris: [value],
+            uriGroups: [],
+            uploadDate: "",
+            fileSize: "",
+            platform: nil,
+            tags: [],
+            filePassword: nil,
+            defaultCommandArgs: nil,
+            shop: nil,
+            objectId: nil
+        )
+        let link = download.links.first
+        if let link, !link.route.isSupported {
+            throw HydraError.message("\(link.kind.label) links aren't supported. Use a direct file link, a TorBox-supported hoster, FileKeeper or MegaDB.")
+        }
+        let selectedDownload = link.map { download.narrowed(to: $0) } ?? download
+        let gameID = "direct-" + UUID().uuidString
+        var job = HydraDownloadJob(gameID: gameID, title: title, sourceName: "Direct link", download: selectedDownload)
+        job.link = link
+        job.isDirectLink = true
+        job.state = .queued
+        jobs.append(job)
+        queue.append(job.id)
+        HydraLog.event("queued direct link")
+        pump()
+        return job.id
+    }
+
     func pause(_ id: UUID) {
         pause(id, automatic: false)
     }
@@ -696,12 +757,29 @@ final class HydraDownloadCenter: ObservableObject {
             try await downloadDirect(id: id, job: job, attempts: attempts, temp: temp, staging: staging)
         }
 
-        // Put the game folder in place.
+        // Put the download in place. A manual direct link keeps non-archive
+        // files as files directly in drive_c/Hydra; archives (and regular feed
+        // games) become a named folder under drive_c/Hydra.
+        let currentJob = jobs.first(where: { $0.id == id }) ?? job
+        let folderRoot = HydraStoreFiles.gamesRoot
+        try fm.createDirectory(at: folderRoot, withIntermediateDirectories: true)
+        if currentJob.isDirectLink && !currentJob.stagedFromArchive {
+            let entries = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: [.isDirectoryKey], options: [])
+            guard !entries.isEmpty else { throw HydraError.message("The download produced an empty file.") }
+            for entry in entries {
+                try Task.checkCancellation()
+                let name = HydraFiles.uniqueFileName(named: entry.lastPathComponent, in: folderRoot)
+                try fm.moveItem(at: entry, to: folderRoot.appendingPathComponent(name))
+            }
+            try? fm.removeItem(at: staging)
+            Self.cleanup(id)
+            jobs.removeAll(where: { $0.id == id })
+            HydraLog.event("direct file kept in Hydra folder")
+            return
+        }
         let metaKey = HydraStore.shared.game(job.gameID)?.metadataKey
         let meta = metaKey.flatMap { HydraStore.shared.metadata[$0] }
         let displayTitle = meta?.title ?? job.title
-        let folderRoot = HydraStoreFiles.gamesRoot
-        try fm.createDirectory(at: folderRoot, withIntermediateDirectories: true)
         let folderName = HydraFiles.uniqueFolder(named: displayTitle, in: folderRoot)
         let finalFolder = folderRoot.appendingPathComponent(folderName, isDirectory: true)
         try Task.checkCancellation()
@@ -914,7 +992,8 @@ final class HydraDownloadCenter: ObservableObject {
         throw lastError
     }
 
-    private func stage(temp: URL, staging: URL, password: String?, id: UUID) async throws {
+    @discardableResult
+    private func stage(temp: URL, staging: URL, password: String?, id: UUID) async throws -> Bool {
         let archiveLabel = HydraDownloadStaging.archiveLabel(in: temp)
         update(id) {
             $0.state = .extracting
@@ -933,8 +1012,10 @@ final class HydraDownloadCenter: ObservableObject {
             }
         }
         let passwordValue = password
-        try await Task.detached(priority: .userInitiated) {
+        let didExtract = try await Task.detached(priority: .userInitiated) {
             try HydraDownloadStaging.prepare(temp: temp, staging: staging, password: passwordValue, progress: progress)
         }.value
+        update(id) { $0.stagedFromArchive = didExtract }
+        return didExtract
     }
 }

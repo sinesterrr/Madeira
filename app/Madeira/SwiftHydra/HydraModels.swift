@@ -460,6 +460,12 @@ struct HydraDownloadJob: Identifiable, Sendable {
     var folder: String?
     var pausedByBackground = false
     var resumeAvailable = false
+    /// Manual "download a link" job: archives are extracted into a named folder,
+    /// while non-archive files are kept directly in drive_c/Hydra.
+    var isDirectLink = false
+    /// Set by the staging step when the download contained an archive that was
+    /// successfully unpacked (and therefore should not be kept as a loose file).
+    var stagedFromArchive = false
 
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }
@@ -606,6 +612,22 @@ enum HydraFiles {
         var n = 2
         while fm.fileExists(atPath: root.appendingPathComponent(candidate).path) {
             candidate = "\(base) (\(n))"
+            n += 1
+        }
+        return candidate
+    }
+
+    /// Keep a non-archive direct download's filename and extension while avoiding
+    /// clobbering an existing file directly in drive_c/Hydra.
+    static func uniqueFileName(named raw: String, in root: URL) -> String {
+        let fm = FileManager.default
+        let base = safeName(raw, fallback: "Hydra File")
+        let ext = (base as NSString).pathExtension
+        let stem = (base as NSString).deletingPathExtension
+        var candidate = base
+        var n = 2
+        while fm.fileExists(atPath: root.appendingPathComponent(candidate).path) {
+            candidate = ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)"
             n += 1
         }
         return candidate

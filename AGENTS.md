@@ -116,10 +116,18 @@ only conflict on the tab hook and the Xcode project.
   import/program-picker step; the user adds the game manually in Madeira.  HTML error pages
   are rejected instead of being kept as a game folder.  Cancel/failure/startup sweep
   delete temp and staging folders; nothing is left behind after a successful extraction.
+  `HydraDownloadCenter.enqueueDirectLink(_:)` accepts any pasted http(s) or magnet link
+  using the same TorBox/hoster/direct pipeline.  Manual direct-link jobs have
+  `HydraDownloadJob.isDirectLink`; `HydraDownloadStaging.prepare` returns whether it
+  extracted an archive (`stagedFromArchive`).  Archives are unpacked into
+  `drive_c/Hydra/<title>/` and the archive temp file is deleted; non-archive direct
+  downloads are moved as plain files into `drive_c/Hydra/` (unique filename keeps the
+  extension) without wrapping them in a game folder.
 - `app/Madeira/SwiftHydra/HydraStore.swift`: source list/JSON feed cache (ETag, 64 MB max),
   small metadata cache (max 1500 entries), TorBox connection state; legacy `imports.json`/
   import records remain in the model but the downloader no longer creates pending imports.
-- `app/Madeira/SwiftHydra/HydraViews.swift`: the Hydra tab (download button next to the
+- `app/Madeira/SwiftHydra/HydraViews.swift`: the Hydra tab (link-button sheet
+  `HydraDirectLinkView` for pasting any download URL/magnet, download button next to the
   gear with a job-count badge, search, adaptive cards), the game detail sheet listing
   every feed URI as a selectable link row with kind badge (Torrent / Hoster · name /
   Direct file), route badge (TorBox tried/TorBox needed vs Direct vs Not supported) and
