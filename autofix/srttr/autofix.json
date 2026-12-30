@@ -77,14 +77,34 @@
           "replace": "48 8b 83 e0 03 00 00 8b 48 14 31 d2 80 fd 9c 76 05 ba 00 00 80 3f 89 93 d8 00 00 00 90 90"
         },
         {
+          "offset": "0x8b12ef",
+          "expect": "f3 0f 11 8b 84 02 00 00",
+          "replace": "f3 0f 11 8b 40 02 00 00"
+        },
+        {
           "offset": "0x8b12f7",
           "expect": "0f 57 cd",
           "replace": "0f 1f 00"
         },
         {
+          "offset": "0x8b1304",
+          "expect": "f3 0f 11 8b 84 02 00 00",
+          "replace": "f3 0f 11 8b 40 02 00 00"
+        },
+        {
+          "offset": "0x8b131d",
+          "expect": "f3 0f 11 83 80 02 00 00",
+          "replace": "f3 0f 11 83 44 02 00 00"
+        },
+        {
           "offset": "0x8b133d",
           "expect": "8b 48 08",
           "replace": "8b 48 0c"
+        },
+        {
+          "offset": "0x8b1351",
+          "expect": "f3 0f 11 8b 44 02 00 00",
+          "replace": "f3 0f 11 8b 80 02 00 00"
         },
         {
           "offset": "0x8b1359",
@@ -95,10 +115,20 @@
           "offset": "0x8b1363",
           "expect": "8b 48 0c",
           "replace": "8b 48 10"
+        },
+        {
+          "offset": "0x8b1366",
+          "expect": "f3 0f 11 8b 44 02 00 00",
+          "replace": "f3 0f 11 8b 80 02 00 00"
+        },
+        {
+          "offset": "0x8b137f",
+          "expect": "f3 0f 11 83 40 02 00 00",
+          "replace": "f3 0f 11 83 84 02 00 00"
         }
       ],
       "expected_original_sha256": "caee55ed9a29689070c53daa35cb4170047c7f1b86e71e9b421cb58e5d11df56",
-      "expected_result_sha256": "b1a53e947fb836e9e3baa3caa9286148ab034c71e09bc5939d89137c345345a8"
+      "expected_result_sha256": "64e332e2ee4fdf33c51d04d9277ac11fb21ace636ec9f267f07c52a1f717f800"
     }
   ],
   "config": [
