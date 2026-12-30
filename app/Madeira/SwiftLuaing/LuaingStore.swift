@@ -146,6 +146,27 @@ final class LuaingStore: ObservableObject {
         LuaingClient.cloudRedirectEnabled()
     }
 
+    func googleDriveConnected() -> Bool {
+        LuaingClient.googleDriveConnected()
+    }
+
+    func enableGoogleDriveSaves(_ tokens: LuaingGoogleTokens) async throws {
+        _ = try LuaingClient.applyGoogleDrive(tokens)
+        try await LuaingClient.installCloudRedirect()
+        updateStatus = "Google Drive cloud saves enabled. Restart Steam to load CloudRedirect."
+    }
+
+    func enableSavedGoogleDriveSaves() async throws {
+        try LuaingClient.activateSavedGoogleDrive()
+        try await LuaingClient.installCloudRedirect()
+        updateStatus = "Google Drive cloud saves enabled. Restart Steam to load CloudRedirect."
+    }
+
+    func disconnectGoogleDrive() {
+        LuaingClient.disconnectGoogleDriveTokens()
+        updateStatus = "Google Drive tokens removed."
+    }
+
     func enableCloudSaves(luaCloudKey: String) async throws {
         let trimmed = luaCloudKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let key: String

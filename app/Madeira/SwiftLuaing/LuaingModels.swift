@@ -199,6 +199,12 @@ struct LuaingLuaPack {
     }
 }
 
+struct LuaingGoogleTokens {
+    let accessToken: String
+    let refreshToken: String
+    let expiresAt: Int
+}
+
 struct LuaingSession: Codable {
     var accessToken: String
     var refreshToken: String
@@ -321,6 +327,7 @@ enum LuaingKeychain {
     enum Secret: String {
         case hubcap = "hubcap_api_key"
         case luaCloud = "luacloud_key"
+        case googleDrive = "google_drive_refresh_token"
     }
 
     private static let service = "madeira.luaing.secrets"

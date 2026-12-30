@@ -200,12 +200,17 @@ not download the game from the Luaing tab itself.
   `TwentyTwo Cloud`, `Sushi`, `Skyflare`) plus `Hubcap` when a Hubcap API key is saved
   (`LuaingKeychain`); the game sheet has an Auto/source picker. `downloadLuaPackAuto`
   tries the preferred source + a configured Hubcap key + fallback sources, saving the
-  source that worked. LuaCloud/CloudRedirect helpers fetch the `lc_…` key from
-  `/api/luacloud`, write CloudRedirect's `config.json` + plaintext `s3_credentials.json`
-  under Wine's `AppData/Roaming/CloudRedirect`, install BetterSteamTools if absent,
-  install `cloud_redirect.dll` from `madoiscool/CloudRedirect` (digest checked when
-  published), and set `[cloud] enabled = true` in `opensteamtool.toml`. Luaing Settings
-  has Hubcap key and LuaCloud/CloudRedirect enable/disable controls; Steam must be
+  source that worked. Luaing Settings has a free **Google Drive cloud saves** section:
+  `LuaingGoogleAuthServer` opens Google OAuth in `SFSafariViewController` with a
+  loopback listener (`http://localhost:<port>/callback`, PKCE + state, CloudRedirect's
+  clasp client), exchanges the code, writes plaintext `google_tokens.json`
+  (`access_token`, `refresh_token`, `expires_at`) and `provider = "gdrive"` +
+  `token_paths.gdrive` in CloudRedirect's `config.json` under Wine's
+  `AppData/Roaming/CloudRedirect`, then installs BetterSteamTools + `cloud_redirect.dll`
+  (digest checked when published) and sets `[cloud] enabled = true` in
+  `opensteamtool.toml`. The optional paid **LuaCloud** section still fetches an `lc_…`
+  key from `/api/luacloud` and writes `s3_credentials.json` with provider `s3`.
+  Hubcap key and cloud enable/disable controls live in Luaing Settings; Steam must be
   restarted after enabling/disabling.
 - Updates: `SteamOwnedLibrary.refreshLibrary` calls `LuaingStore.refreshAddedGames()`
   automatically (throttled once per game per 24h because LuaTools caps the standard

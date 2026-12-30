@@ -331,7 +331,159 @@ enum LuaingClient {
         return try await get(fileURL, label: "Fix download", timeout: 180, accept: "*/*")
     }
 
-    // MARK: LuaCloud / CloudRedirect
+    // MARK: Google Drive (CloudRedirect) / LuaCloud
+
+    // Same public clasp OAuth client that CloudRedirect itself uses.
+    static let googleClientID = "1072944905499-vm2v2i5dvn0a0d2o4ca36i1vge8cvbn0.apps.googleusercontent.com"
+    static let googleClientSecret = "v6V3fKV_zWU7iw1DrpO1rknX"
+    static let googleScope = "https://www.googleapis.com/auth/drive.file"
+
+    static func googleCodeChallenge(_ verifier: String) -> String {
+        let digest = SHA256.hash(data: Data(verifier.utf8))
+        var out = Data(digest).base64EncodedString()
+        out = out.replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return out
+    }
+
+    static func googleAuthURL(redirectURI: String, state: String, challenge: String) -> URL? {
+        var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")
+        components?.queryItems = [
+            URLQueryItem(name: "client_id", value: googleClientID),
+            URLQueryItem(name: "redirect_uri", value: redirectURI),
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "scope", value: googleScope),
+            URLQueryItem(name: "access_type", value: "offline"),
+            URLQueryItem(name: "prompt", value: "consent"),
+            URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+        ]
+        return components?.url
+    }
+
+    private static func formBody(_ fields: [String: String]) -> Data {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?")
+        let pairs = fields.map { entry -> String in
+            let key = entry.key
+            let value = entry.value
+            return "\(key)=\(value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value)"
+        }
+        return Data(pairs.joined(separator: "&").utf8)
+    }
+
+    static func exchangeGoogleCode(code: String, redirectURI: String, verifier: String) async throws -> LuaingGoogleTokens {
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(clientUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = formBody([
+            "code": code,
+            "client_id": googleClientID,
+            "client_secret": googleClientSecret,
+            "redirect_uri": redirectURI,
+            "grant_type": "authorization_code",
+            "code_verifier": verifier,
+        ])
+        let data = try await perform(request, label: "Google Drive sign-in")
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = json["access_token"] as? String, !access.isEmpty,
+              let refresh = json["refresh_token"] as? String, !refresh.isEmpty else {
+            throw LuaingError.badResponse("Google Drive did not return a refresh token. Revoke Madeira in your Google account permissions and try again.")
+        }
+        let expires = Int((json["expires_in"] as? Double) ?? (json["expires_in"] as? Int).map(Double.init) ?? 3600)
+        return LuaingGoogleTokens(accessToken: access, refreshToken: refresh,
+                                  expiresAt: Int(Date().timeIntervalSince1970) + max(60, expires))
+    }
+
+    private static func cloudRedirectFolder() -> URL {
+        let home = wineUserFolder()
+        return home.appendingPathComponent("AppData/Roaming/CloudRedirect", isDirectory: true)
+    }
+
+    private static func mergeCloudRedirectConfig(provider: String, tokenPath: String) throws {
+        let dir = cloudRedirectFolder()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let configFile = dir.appendingPathComponent("config.json")
+        var config: [String: Any] = [:]
+        if let existing = try? Data(contentsOf: configFile),
+           let json = try? JSONSerialization.jsonObject(with: existing),
+           let obj = json as? [String: Any] {
+            config = obj
+        }
+        config["provider"] = provider
+        config["token_path"] = tokenPath
+        var paths = config["token_paths"] as? [String: Any] ?? [:]
+        paths[provider] = tokenPath
+        config["token_paths"] = paths
+        let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: configFile, options: .atomic)
+    }
+
+    /// Writes CloudRedirect's Google Drive token file (plain JSON is accepted as
+    /// legacy plaintext) and selects the gdrive provider in config.json.
+    @discardableResult
+    static func applyGoogleDrive(_ tokens: LuaingGoogleTokens) throws -> String {
+        guard !tokens.refreshToken.isEmpty else {
+            throw LuaingError.message("Google Drive sign-in did not return a refresh token.")
+        }
+        let home = wineUserFolder()
+        let dir = cloudRedirectFolder()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tokenFile = dir.appendingPathComponent("google_tokens.json")
+        let winCred = "C:\\users\\\(home.lastPathComponent)\\AppData\\Roaming\\CloudRedirect\\google_tokens.json"
+        let obj: [String: Any] = [
+            "access_token": tokens.accessToken,
+            "refresh_token": tokens.refreshToken,
+            "expires_at": tokens.expiresAt,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: tokenFile, options: .atomic)
+        try mergeCloudRedirectConfig(provider: "gdrive", tokenPath: winCred)
+        LuaingKeychain.save(tokens.refreshToken, for: .googleDrive)
+        SteamLog.event("[luaing] Google Drive CloudRedirect config written")
+        return winCred
+    }
+
+    static func googleDriveConnected() -> Bool {
+        let file = cloudRedirectFolder().appendingPathComponent("google_tokens.json")
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let refresh = json["refresh_token"] as? String, !refresh.isEmpty else { return false }
+        return true
+    }
+
+    static func activateSavedGoogleDrive() throws {
+        let home = wineUserFolder()
+        let file = cloudRedirectFolder().appendingPathComponent("google_tokens.json")
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let refresh = json["refresh_token"] as? String, !refresh.isEmpty else {
+            throw LuaingError.message("Connect Google Drive first.")
+        }
+        let winCred = "C:\\users\\\(home.lastPathComponent)\\AppData\\Roaming\\CloudRedirect\\google_tokens.json"
+        try mergeCloudRedirectConfig(provider: "gdrive", tokenPath: winCred)
+        LuaingKeychain.save(refresh, for: .googleDrive)
+    }
+
+    static func disconnectGoogleDriveTokens() {
+        let file = cloudRedirectFolder().appendingPathComponent("google_tokens.json")
+        try? FileManager.default.removeItem(at: file)
+        LuaingKeychain.delete(.googleDrive)
+    }
+
+    static func cloudProvider() -> String {
+        let file = cloudRedirectFolder().appendingPathComponent("config.json")
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let provider = json["provider"] as? String else { return "" }
+        return provider
+    }
+
 
     static func fetchLuaCloudKey(token: String) async throws -> String {
         let url = URL(string: "\(apiBase)/api/luacloud")!

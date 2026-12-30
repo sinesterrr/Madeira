@@ -4,6 +4,9 @@
 // any other Steam game.
 
 import SwiftUI
+import UIKit
+import SafariServices
+import Darwin
 
 struct LuaingRootView: View {
     @ObservedObject private var store = LuaingStore.shared
@@ -409,6 +412,11 @@ struct LuaingSettingsSheet: View {
     @State private var cloudEnabled = false
     @State private var cloudMessage = ""
     @State private var cloudError = ""
+    @State private var googleConnected = false
+    @State private var googleMessage = ""
+    @State private var googleError = ""
+    @State private var googleAuthURL: URL?
+    @State private var googleAuthServer: LuaingGoogleAuthServer?
 
     var body: some View {
         NavigationStack {
@@ -431,7 +439,46 @@ struct LuaingSettingsSheet: View {
                     Text("Auto tries a configured Hubcap key first, then Luie, Ryuu, TwentyTwo Cloud, Sushi and Skyflare. A picked source is tried first, with fallback.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("LuaCloud cloud saves") {
+                Section("Google Drive cloud saves (free)") {
+                    Text(googleConnected ? "Google Drive connected" : "Google Drive not connected")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(googleConnected ? Color.green : Color.secondary)
+                    Button(cloudBusy ? "Working…" : "Connect Google Drive") {
+                        Task { await connectGoogleDrive() }
+                    }
+                    .disabled(cloudBusy)
+                    if googleConnected {
+                        Button("Enable Google Drive saves") {
+                            Task { await enableSavedGoogleDrive() }
+                        }
+                        .disabled(cloudBusy)
+                        Button("Disconnect Google Drive", role: .destructive) {
+                            store.disconnectGoogleDrive()
+                            googleConnected = store.googleDriveConnected()
+                            googleMessage = store.updateStatus
+                        }
+                    }
+                    if cloudEnabled {
+                        Button("Disable CloudRedirect", role: .destructive) {
+                            do {
+                                try store.disableCloudSaves()
+                                cloudEnabled = store.cloudRedirectEnabled()
+                                googleMessage = store.updateStatus
+                            } catch {
+                                googleError = error.localizedDescription
+                            }
+                        }
+                    }
+                    Text("Free cloud saves through CloudRedirect + BetterSteamTools. Sign in with Google and CloudRedirect stores saves in your Drive. Restart Steam after enabling or disabling.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !googleMessage.isEmpty {
+                        Text(googleMessage).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !googleError.isEmpty {
+                        Text(googleError).font(.caption).foregroundStyle(.red)
+                    }
+                }
+                Section("LuaCloud cloud saves (paid)") {
                     Text(cloudEnabled ? "CloudRedirect enabled" : "CloudRedirect not enabled")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(cloudEnabled ? Color.green : Color.secondary)
@@ -478,7 +525,64 @@ struct LuaingSettingsSheet: View {
                 hubcapKey = store.hubcapKey()
                 luaCloudKey = store.luaCloudKey()
                 cloudEnabled = store.cloudRedirectEnabled()
+                googleConnected = store.googleDriveConnected()
             }
+            .sheet(isPresented: Binding(
+                get: { googleAuthURL != nil },
+                set: { shown in
+                    if !shown {
+                        googleAuthURL = nil
+                        googleAuthServer?.cancel()
+                    }
+                }
+            ), onDismiss: {
+                googleAuthServer?.cancel()
+            }) {
+                if let url = googleAuthURL {
+                    LuaingSafariView(url: url)
+                        .ignoresSafeArea()
+                }
+            }
+        }
+    }
+
+    private func connectGoogleDrive() async {
+        cloudBusy = true
+        googleError = ""
+        googleMessage = ""
+        defer { cloudBusy = false }
+        do {
+            let server = try LuaingGoogleAuthServer()
+            googleAuthServer = server
+            googleAuthURL = server.authURL
+            let code = try await server.waitForCode()
+            googleAuthURL = nil
+            googleAuthServer = nil
+            let tokens = try await LuaingClient.exchangeGoogleCode(code: code,
+                                                                   redirectURI: server.redirectURI,
+                                                                   verifier: server.verifier)
+            try await store.enableGoogleDriveSaves(tokens)
+            googleConnected = store.googleDriveConnected()
+            cloudEnabled = store.cloudRedirectEnabled()
+            googleMessage = store.updateStatus
+        } catch {
+            googleAuthURL = nil
+            googleAuthServer = nil
+            googleError = error.localizedDescription
+        }
+    }
+
+    private func enableSavedGoogleDrive() async {
+        cloudBusy = true
+        googleError = ""
+        defer { cloudBusy = false }
+        do {
+            try await store.enableSavedGoogleDriveSaves()
+            googleConnected = store.googleDriveConnected()
+            cloudEnabled = store.cloudRedirectEnabled()
+            googleMessage = store.updateStatus
+        } catch {
+            googleError = error.localizedDescription
         }
     }
 
@@ -835,5 +939,159 @@ struct LuaingFixRow: View {
         .padding(11)
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+// MARK: - Google Drive OAuth (loopback redirect + Safari login)
+
+struct LuaingSafariView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let controller = SFSafariViewController(url: url)
+        controller.preferredControlTintColor = .systemRed
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
+}
+
+final class LuaingGoogleAuthServer {
+    let state: String
+    let verifier: String
+    let redirectURI: String
+    let authURL: URL
+    private var fd: Int32
+    private let lock = NSLock()
+    private var closed = false
+    private var finished = false
+
+    init() throws {
+        state = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        verifier = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+        let sock = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard sock >= 0 else {
+            throw LuaingError.message("Could not start the Google sign-in listener.")
+        }
+        var yes: Int32 = 1
+        _ = Darwin.setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: Darwin.inet_addr("127.0.0.1"))
+        let bound = withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
+                Darwin.bind(sock, raw, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, Darwin.listen(sock, 1) == 0 else {
+            Darwin.close(sock)
+            throw LuaingError.message("Could not listen for the Google sign-in callback.")
+        }
+        var actual = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &actual) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
+                Darwin.getsockname(sock, raw, &length)
+            }
+        }
+        fd = sock
+        let port = UInt16(bigEndian: actual.sin_port)
+        guard port != 0 else {
+            Darwin.close(sock)
+            throw LuaingError.message("Could not determine the Google sign-in callback port.")
+        }
+        redirectURI = "http://localhost:\(port)/callback"
+        guard let url = LuaingClient.googleAuthURL(redirectURI: redirectURI, state: state,
+                                                   challenge: LuaingClient.googleCodeChallenge(verifier)) else {
+            Darwin.close(sock)
+            throw LuaingError.message("Could not build the Google sign-in link.")
+        }
+        authURL = url
+    }
+
+    deinit {
+        cancel()
+    }
+
+    func waitForCode() async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                let conn = Darwin.accept(self.fd, nil, nil)
+                guard conn >= 0 else {
+                    self.finish(.failure(LuaingError.message("Google sign-in was cancelled.")), continuation)
+                    return
+                }
+                var buffer = [UInt8](repeating: 0, count: 8192)
+                let count = buffer.withUnsafeMutableBytes { bytes in
+                    Darwin.read(conn, bytes.baseAddress, bytes.count)
+                }
+                let request = count > 0 ? String(bytes: buffer[0..<count], encoding: .utf8) ?? "" : ""
+                let firstLine = request.components(separatedBy: "\r\n").first ?? ""
+                let parts = firstLine.split(separator: " ")
+                let target = parts.count > 1 ? String(parts[1]) : "/"
+                let components = URLComponents(string: "http://localhost\(target)")
+                let items = components?.queryItems ?? []
+                let code = items.first(where: { $0.name == "code" })?.value
+                let error = items.first(where: { $0.name == "error" })?.value
+                let returnedState = items.first(where: { $0.name == "state" })?.value
+                let ok = code != nil && error == nil
+                let title = ok ? "Google Drive connected" : "Google sign-in failed"
+                let detail = ok ? "You can return to Madeira." : (error ?? "No authorization code received.")
+                let html = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>\(title)</title></head><body style=\"font-family:-apple-system;padding:32px;text-align:center\"><h2>\(title)</h2><p>\(detail)</p></body></html>"
+                let body = Data(html.utf8)
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                var response = Data(header.utf8)
+                response.append(body)
+                response.withUnsafeBytes { bytes in
+                    _ = Darwin.write(conn, bytes.baseAddress, bytes.count)
+                }
+                Darwin.close(conn)
+                if let error, !error.isEmpty {
+                    self.finish(.failure(LuaingError.message("Google sign-in failed: \(error)")), continuation)
+                } else if let code, !code.isEmpty {
+                    if returnedState != nil && returnedState != self.state {
+                        self.finish(.failure(LuaingError.message("Google sign-in state mismatch. Try again.")), continuation)
+                    } else {
+                        self.finish(.success(code), continuation)
+                    }
+                } else {
+                    self.finish(.failure(LuaingError.message("Google sign-in did not return a code.")), continuation)
+                }
+            }
+        }
+    }
+
+    private func finish(_ result: Result<String, Error>, _ continuation: CheckedContinuation<String, Error>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        lock.unlock()
+        closeListener()
+        continuation.resume(with: result)
+    }
+
+    func cancel() {
+        lock.lock()
+        let alreadyFinished = finished
+        finished = true
+        lock.unlock()
+        closeListener()
+        _ = alreadyFinished
+    }
+
+    private func closeListener() {
+        lock.lock()
+        if !closed {
+            closed = true
+            Darwin.shutdown(fd, SHUT_RDWR)
+            Darwin.close(fd)
+        }
+        lock.unlock()
     }
 }
