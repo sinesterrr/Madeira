@@ -2,6 +2,20 @@
   "format": 1,
   "autofixes": [
     {
+      "id": "luaing-bst-test",
+      "title": "Luaing BST Test (Undertale 391540)",
+      "game": "Metal Gear",
+      "folder": "luaing-bst-test",
+      "files": [
+        "dwmapi.dll",
+        "xinput1_4.dll",
+        "OpenSteamTool.dll",
+        "opensteamtool.toml",
+        "391540.lua"
+      ],
+      "description": "Temporary no-rebuild test: installs BetterSteamTools DLLs, opensteamtool.toml and a LuaTools Undertale .lua into the Steam prefix. Apply to a Metal Gear library entry, then remove to roll back."
+    },
+    {
       "id": "mgsv-en-1.0.15.4",
       "title": "Metal Gear Solid V: The Phantom Pain",
       "game": "Metal Gear Solid V",

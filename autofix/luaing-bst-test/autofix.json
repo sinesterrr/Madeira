@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "id": "luaing-bst-test",
+  "title": "Luaing BST Test (Undertale 391540)",
+  "game": "Metal Gear",
+  "folder": "luaing-bst-test",
+  "description": "Temporary no-rebuild test: installs BetterSteamTools DLLs, opensteamtool.toml and a LuaTools Undertale .lua into the Steam prefix. Apply to a Metal Gear library entry, then remove to roll back.",
+  "files": [
+    {
+      "path": "C:/Program Files (x86)/Steam/dwmapi.dll",
+      "source": "files/dwmapi.dll",
+      "expected_result_sha256": "ec2667397b85d4215a2be45a5b0709501879fcc17f6b9c2e527c6bd7c3fab8ba"
+    },
+    {
+      "path": "C:/Program Files (x86)/Steam/xinput1_4.dll",
+      "source": "files/xinput1_4.dll",
+      "expected_result_sha256": "dbeeeea0b080f743a47fb902f03ff1b623493aa31668da049995e2dcc52b69f6"
+    },
+    {
+      "path": "C:/Program Files (x86)/Steam/OpenSteamTool.dll",
+      "source": "files/OpenSteamTool.dll",
+      "expected_result_sha256": "ba1175f6750b15ae4e2f62234910fa004cc07a0a82a0dd71f95a35af460357d4"
+    },
+    {
+      "path": "C:/Program Files (x86)/Steam/opensteamtool.toml",
+      "source": "files/opensteamtool.toml",
+      "expected_result_sha256": "452f576f4dc68d608b7b9390f0564b5f4a0114e8b91e65c51ee1d82a41e192d5"
+    },
+    {
+      "path": "C:/Program Files (x86)/Steam/config/stplug-in/391540.lua",
+      "source": "files/391540.lua",
+      "expected_result_sha256": "acf01d4f7dfc3eb6d4d0dacb99e6a25af25c5e2baaa6c0d860effb1b0d89bb70"
+    }
+  ],
+  "config": [],
+  "global_config": [
+    "env.WINEDLLOVERRIDES = dwmapi,xinput1_4=n,b"
+  ]
+}
