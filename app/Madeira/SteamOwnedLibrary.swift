@@ -696,6 +696,9 @@ final class SteamOwnedLibrary: ObservableObject {
             reloadOtherAccounts()   // steam-multi-account: a game now owned here leaves the others' list
             SteamLog.event("[steam-library] owned apps=\(apps.count) windows-installable=\(games.count) dlc=\(ownedDLC.count)")
             await refreshPlaytime()
+            // Fork-only Luaing: refresh added games from LuaTools so future
+            // depot/manifest updates appear as normal Steam Update badges.
+            await LuaingStore.shared.refreshAddedGames()
             LosslessSetupModel.shared.renewIfDue()
         } catch {
             var signInGone = false
@@ -1727,6 +1730,14 @@ final class SteamOwnedLibrary: ObservableObject {
     /// Whether Steam lists a newer build than the installed record, on the
     /// branch the record names (`installedBranch`, `BetaKey`; nil: public).
     func updateAvailable(appID: Int, installedBuild: Int?, installedBranch: String? = nil) -> Bool {
+        // Fork-only Luaing: compare the installed appmanifest's depot manifests
+        // with the saved LuaTools manifests. A changed manifest means Update.
+        if let lua = LuaingLibrary.shared.game(appID: UInt32(appID)) {
+            guard let installed = SteamGamesModel.shared.games.first(where: { $0.id == appID && $0.installed }),
+                  let steamApps = try? ExternalDrives.nativeURL(installed.library) else { return false }
+            let manifests = SteamInstallFiles.manifests(appID: appID, steamApps: steamApps)
+            return lua.depots.contains { manifests[$0.depotID] != $0.manifestID }
+        }
         guard let installedBuild, let latest = game(appID)?.buildID(branch: installedBranch), latest > 0 else { return false }
         return latest != installedBuild && (latest > installedBuild || installedBranch != nil)
     }

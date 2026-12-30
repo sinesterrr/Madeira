@@ -21,6 +21,8 @@ final class LuaingStore: ObservableObject {
     @Published var errorMessage = ""
     @Published var jobs: [LuaingJob] = []
     @Published private(set) var addedIDs: Set<Int> = []
+    @Published var updateStatus = ""
+    @Published private(set) var checkingUpdates = false
 
     private var searchTask: Task<Void, Never>?
     private var started = false
@@ -184,11 +186,133 @@ final class LuaingStore: ObservableObject {
             try LuaingLibrary.shared.add(record, manifests: manifests)
             addedIDs.insert(game.id)
             SteamOwnedLibrary.shared.luaingDidChange()
+            markChecked(game.id)
             setMessage(jobID, "Added to Steam library. Open Stores → Steam and tap Download.", state: .done)
         } catch {
             setMessage(jobID, error.localizedDescription, state: .failed(error.localizedDescription))
             errorMessage = error.localizedDescription
         }
+    }
+
+
+    private func lastChecked(_ appID: Int) -> Date? {
+        UserDefaults.standard.object(forKey: "madeira.luaing.checked.\(appID)") as? Date
+    }
+
+    private func markChecked(_ appID: Int) {
+        UserDefaults.standard.set(Date(), forKey: "madeira.luaing.checked.\(appID)")
+    }
+
+    /// Check LuaTools for newer depot keys/manifests of games added through
+    /// Luaing. Changed records are saved and written to Wine Steam; an installed
+    /// game then shows the normal Update badge/button under Stores -> Steam.
+    /// Automatic checks are throttled per game because LuaTools limits the
+    /// standard manifest endpoint per day; a manual Check for Updates forces it.
+    func refreshAddedGames(force: Bool = false) async {
+        guard !checkingUpdates else { return }
+        let added = LuaingLibrary.shared.allGames()
+        guard !added.isEmpty else {
+            if force { updateStatus = "No Luaing games added yet." }
+            return
+        }
+        guard LuaingAuthStore.load() != nil else {
+            if force { updateStatus = "Sign in to LuaTools to check for updates." }
+            return
+        }
+        checkingUpdates = true
+        updateStatus = "Checking Luaing updates…"
+        defer { checkingUpdates = false }
+
+        var changedNames: [String] = []
+        var failures: [String] = []
+        do {
+            let session = try await LuaingClient.validSession()
+            signedIn = true
+            accountEmail = session.email
+            for game in added {
+                if !force, let checked = lastChecked(game.id), Date().timeIntervalSince(checked) < 24 * 60 * 60 {
+                    continue
+                }
+                if hasActiveJob(for: game.id) { continue }
+                do {
+                    let pack = try await LuaingClient.downloadLuaPack(appID: game.id, source: game.source,
+                                                                       gameName: game.name, token: session.accessToken)
+                    guard let lua = LuaingLuaFile.parse(pack.luaText, fallbackAppID: game.appID) else {
+                        throw LuaingError.message("Could not parse the LuaTools .lua file.")
+                    }
+                    guard !lua.depots.isEmpty else {
+                        throw LuaingError.message("No Windows depot keys were found in the LuaTools .lua file.")
+                    }
+                    let oldByID = Dictionary(uniqueKeysWithValues: game.depots.map { ($0.depotID, $0) })
+                    var changed = oldByID.count != lua.depots.count
+                    var newDepots: [LuaingAddedDepot] = []
+                    for depot in lua.depots {
+                        guard let key = depot.key else {
+                            throw LuaingError.message("Depot \(depot.depotID) has an invalid key.")
+                        }
+                        let hex = key.hexString
+                        let old = oldByID[depot.depotID]
+                        if old?.manifestID != depot.manifestID
+                            || old?.keyHex.lowercased() != hex.lowercased()
+                            || old?.size != depot.size {
+                            changed = true
+                        }
+                        newDepots.append(LuaingAddedDepot(depotID: depot.depotID,
+                                                           manifestID: depot.manifestID,
+                                                           keyHex: hex,
+                                                           size: depot.size))
+                    }
+                    guard changed else {
+                        markChecked(game.id)
+                        continue
+                    }
+                    var newManifests: [String: Data] = [:]
+                    for depot in lua.depots {
+                        let name = "\(depot.depotID)_\(depot.manifestID).manifest"
+                        let data: Data
+                        if let old = oldByID[depot.depotID], old.manifestID == depot.manifestID,
+                           let existing = try? LuaingLibrary.shared.manifestData(for: game, depot: old) {
+                            data = existing
+                        } else if let bundled = pack.manifestData(depotID: depot.depotID, manifestID: depot.manifestID) {
+                            data = bundled
+                        } else {
+                            data = try await LuaingClient.fetchManifest(depotID: depot.depotID,
+                                                                         manifestID: depot.manifestID,
+                                                                         token: session.accessToken)
+                        }
+                        newManifests[name] = data
+                    }
+                    let updated = LuaingAddedGame(appID: game.appID, name: game.name, installDir: game.installDir,
+                                                  source: game.source, addedAt: game.addedAt, depots: newDepots,
+                                                  luaText: pack.luaText)
+                    try LuaingLibrary.shared.add(updated, manifests: newManifests)
+                    try? LuaingClient.writeLuaFiles(pack: LuaingLuaPack(luaText: pack.luaText, manifestFiles: newManifests),
+                                                    appID: game.id, manifests: newManifests)
+                    markChecked(game.id)
+                    changedNames.append(game.name)
+                } catch {
+                    failures.append("\(game.name): \(error.localizedDescription)")
+                }
+            }
+        } catch {
+            updateStatus = error.localizedDescription
+            return
+        }
+        if !changedNames.isEmpty {
+            addedIDs = LuaingLibrary.shared.addedAppIDs()
+            SteamOwnedLibrary.shared.luaingDidChange()
+        }
+        var parts: [String] = []
+        if !changedNames.isEmpty {
+            let plural = changedNames.count == 1 ? "" : "s"
+            parts.append("Updated \(changedNames.count) Luaing game\(plural). Open Stores → Steam to install updates.")
+        } else if failures.isEmpty {
+            parts.append("All Luaing games are up to date.")
+        }
+        if !failures.isEmpty {
+            parts.append("Could not check: " + failures.joined(separator: "; "))
+        }
+        updateStatus = parts.joined(separator: " ")
     }
 
     func removeFromLibrary(appID: Int) {
@@ -242,6 +366,11 @@ final class LuaingLibrary {
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(games)
         try data.write(to: indexURL, options: .atomic)
+    }
+
+    func allGames() -> [LuaingAddedGame] {
+        loadIfNeeded()
+        return games
     }
 
     func addedAppIDs() -> Set<Int> {

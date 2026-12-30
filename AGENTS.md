@@ -180,6 +180,16 @@ not download the game from the Luaing tab itself.
   added badges, recent add rows, and a game sheet with one **Add to Library** button
   (plus **Remove from Luaing library** when added). It tells the user to open
   **Stores → Steam** and tap Download.
+  A **Check for updates** button and pull-to-refresh call
+  `LuaingStore.refreshAddedGames(force:)`; it re-fetches LuaTools `.lua`/manifests,
+  replaces changed saved records and Steam-prefix files, and reports changed games.
+- Updates: `SteamOwnedLibrary.refreshLibrary` calls `LuaingStore.refreshAddedGames()`
+  automatically (throttled once per game per 24h because LuaTools caps the standard
+  manifest endpoint); manual **Check for updates** forces it. For an installed Luaing
+  game, `SteamOwnedLibrary.updateAvailable` compares the current appmanifest depot
+  manifests with the saved Luaing manifest IDs, so a changed LuaTools manifest shows
+  the normal Steam **Update** badge/button in Stores → Steam and downloads through the
+  same native path.
 - Upstream hooks are minimal: `NewLook.swift` (`NewLookTab.luaing`, title Luaing,
   symbol `key.horizontal`, step ring), `Library.swift` (`luaingPath`, iOS 18 Tab,
   `.luaing` stack/path), `DepotDownloader.swift` (empty-by-default override depot

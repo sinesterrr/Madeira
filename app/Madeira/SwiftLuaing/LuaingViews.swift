@@ -12,12 +12,31 @@ struct LuaingRootView: View {
     @State private var code = ""
 
     var body: some View {
-        NewLookScrollPage(refresh: { await store.searchNow() }) { _ in
+        NewLookScrollPage(refresh: { await store.searchNow(); await store.refreshAddedGames(force: true) }) { _ in
             VStack(alignment: .leading, spacing: 16) {
                 if store.signedIn {
                     signedInRow
                 } else {
                     signInCard
+                }
+                if store.signedIn && !store.addedIDs.isEmpty {
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await store.refreshAddedGames(force: true) }
+                        } label: {
+                            Label("Check for updates", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(store.checkingUpdates)
+                        if store.checkingUpdates { ProgressView() }
+                        Spacer(minLength: 0)
+                    }
+                }
+                if !store.updateStatus.isEmpty {
+                    Text(store.updateStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 if !store.errorMessage.isEmpty {
                     Text(store.errorMessage)
@@ -69,7 +88,7 @@ struct LuaingRootView: View {
         .sheet(item: $selectedGame) { game in
             LuaingGameSheet(game: game)
         }
-        .task { await store.start() }
+        .task { await store.start(); await store.refreshAddedGames() }
         .onAppear { store.refreshAdded() }
     }
 
