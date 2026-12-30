@@ -6,12 +6,30 @@
   "folder": "srttr",
   "steam_app_id": 978300,
   "exe": "SRTTR.exe",
-  "description": "Controller and resolution fix: expose the iOS controller as a DirectInput joystick with env.MADEIRA_DINPUT_PAD = 1 (the game loads xinput1_3.dll but reads controllers through DirectInput8; dinput-auto hid the iOS joystick because an XInput DLL was loaded, so the controller was ignored). Also replace display.ini with the Madeira display resolution 2120x976 and VerifyResolution = false so the game launches at Madeira's 2120x976 resolution instead of 800x600, and keep env.DXMT_WSI_MODE_TABLE = 1 plus env.DXMT_WSI_MONITOR_IDENTITY = 1 so the video menu sees the real Windows display mode table.",
+  "description": "Controller and resolution fix: expose the iOS controller as a DirectInput joystick with env.MADEIRA_DINPUT_PAD = 1 (the game loads xinput1_3.dll but reads controllers through DirectInput8; dinput-auto hid the iOS joystick because an XInput DLL was loaded, so the controller was ignored). Also replace display.ini with the Madeira display resolution 2120x976 and VerifyResolution = false so the game launches at Madeira's 2120x976 resolution instead of 800x600, and keep env.DXMT_WSI_MODE_TABLE = 1 plus env.DXMT_WSI_MONITOR_IDENTITY = 1 so the video menu sees the real Windows display mode table. Adds Xidi x64 DirectInput wrapper (dinput8.dll + Xidi.64.dll + Xidi.ini, Type=XInputSharedTriggers) as a game-folder test so DirectInput uses Xidi instead of Wine synthetic joystick.",
   "files": [
     {
       "path": "display.ini",
       "source": "files/display.ini",
       "expected_result_sha256": "515fd8ef989e6f9132708859c420014a04fa1abf9d767bb19764244d4ac46384"
+    },
+    {
+      "path": "dinput8.dll",
+      "source": "files/dinput8.dll",
+      "create": true,
+      "expected_result_sha256": "df40011bcca16096f8f54bfa1d3f79b68149aa2da8e8f49c5e579d8ae1478f51"
+    },
+    {
+      "path": "Xidi.64.dll",
+      "source": "files/Xidi.64.dll",
+      "create": true,
+      "expected_result_sha256": "0c87da91d829ade0c5d067523d95646917d89d815817a69b09fcd7c30ed29d24"
+    },
+    {
+      "path": "Xidi.ini",
+      "source": "files/Xidi.ini",
+      "create": true,
+      "expected_result_sha256": "ec382f2fd5700cfff2665a1d734d142ca5da8d177a5f3f1784b8f1e7ac21c040"
     }
   ],
   "config": [
