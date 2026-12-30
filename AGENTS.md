@@ -145,6 +145,41 @@ only conflict on the tab hook and the Xcode project.
   literals for now; `check-translations.py` lists them as untranslated notes (the fork's
   catalog check was already failing upstream baseline).
 
+## Fork feature: Luaing tab
+
+A separate, self-contained LuaTools/Luaing tab lives in `app/Madeira/SwiftLuaing/`,
+kept out of upstream engine/Wine/FEX/DXMT code and config-catalog files so upstream
+syncs only conflict on the tab hook, two tiny Steam hooks and `project.pbxproj`.
+
+- `LuaingModels.swift`: LuaTools session model, Keychain storage (`madeira.luaing.auth`),
+  Steam search result and job models, `.lua` parser for `addappid` / `setManifestid`
+  lines, and synthetic `SteamAppInfo` builder for native depot installs.
+- `LuaingClient.swift`: LuaTools Discord bot-code auth (`/api/auth/code/redeem` →
+  Supabase magiclink verify/refresh), public Steam store search, LuaTools source check
+  (`check_apis`, fallback `Luie`), manifest download (raw `.lua` or ZIP), per-depot
+  manifest download (`/api/givemethemanifestpunk/<depot>/<manifest>`), Steam prefix
+  writes (`config/stplug-in/<appid>.lua`, `depotcache/*.manifest`), Wine
+  `WINEDLLOVERRIDES` update for `dwmapi`/`xinput1_4`, and BetterSteamTools download +
+  SHA-256 verification/install into `C:\Program Files (x86)\Steam`.
+- `LuaingStore.swift`: `@MainActor` `LuaingStore` with auth/search state and install jobs.
+  Both install modes share auth/search/manifest fetching:
+  - **Native download**: parse Windows depot keys and manifest IDs, fetch any missing
+    manifests from LuaTools, then download with Madeira's `DepotDownloader` via the
+    `SteamOwnedLibrary.installLua` bridge. Writes the Lua/manifests too; requires Steam
+    signed in.
+  - **Steam unlocker**: install BetterSteamTools DLLs + `opensteamtool.toml`, write
+    the Lua/manifests into the Wine Steam prefix, let Steam unlock/download the game.
+- `LuaingViews.swift`: top-level **Luaing** tab search UI, Discord code sign-in card,
+  game detail sheet with source check and separate **Download native** and
+  **Install via Steam unlocker** buttons, and job/progress rows.
+- Upstream hooks are minimal: `NewLook.swift` (`NewLookTab.luaing`, title Luaing,
+  symbol `key.horizontal`, step ring), `Library.swift` (`luaingPath`, iOS 18 Tab,
+  `.luaing` stack/path), `DepotDownloader.swift` (override depot keys/manifests only
+  used by Luaing; normal downloads unchanged), `SteamOwnedLibrary.swift`
+  (`installLua` bridge), and `project.pbxproj` registration of the four Swift files.
+  The fork-only `tests/host/check-luaing.py` static check asserts the upstream files
+  retain their normal paths and only have the expected hooks.
+
 ## Game bring-up diagnostics, anti-tamper and MGSV findings (2026-12-28)
 
 Use this workflow for upcoming games that launch, render 0 frames and stop, especially

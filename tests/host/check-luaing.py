@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Static checks for the fork-only Luaing tab and its minimal hooks."""
+from pathlib import Path
+import sys
+
+root = Path(__file__).resolve().parents[2]
+errors = []
+
+
+def read(path):
+    p = root / path
+    if not p.exists():
+        errors.append(f"missing {path}")
+        return ""
+    return p.read_text()
+
+
+def require(path, needle):
+    text = read(path)
+    if needle not in text:
+        errors.append(f"{path}: missing {needle!r}")
+
+
+luaing = [
+    "app/Madeira/SwiftLuaing/LuaingModels.swift",
+    "app/Madeira/SwiftLuaing/LuaingClient.swift",
+    "app/Madeira/SwiftLuaing/LuaingStore.swift",
+    "app/Madeira/SwiftLuaing/LuaingViews.swift",
+]
+project = read("app/Madeira.xcodeproj/project.pbxproj")
+for name in luaing:
+    require(name, "enum Luaing" if "Models" in name or "Client" in name else "Luaing")
+    base = Path(name).name
+    if base not in project:
+        errors.append(f"project.pbxproj: missing {base}")
+
+require("app/Madeira/NewLook.swift", "case library, hydra, luaing, stores, downloads, settings, search")
+require("app/Madeira/NewLook.swift", 'case .luaing: return "Luaing"')
+require("app/Madeira/Library.swift", "case .luaing:")
+require("app/Madeira/Library.swift", "LuaingRootView()")
+require("app/Madeira/Library.swift", "@State private var luaingPath = NavigationPath()")
+require("app/Madeira/SwiftSteam/Content/DepotDownloader.swift", "var overrideDepotKeys")
+require("app/Madeira/SwiftSteam/Content/DepotDownloader.swift", "var overrideManifests")
+require("app/Madeira/SwiftSteam/Content/DepotDownloader.swift", "if let raw = overrideManifests[depotID]")
+require("app/Madeira/SteamOwnedLibrary.swift", "func installLua(")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "/api/auth/code/redeem")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "/api/manifest/download")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "/api/givemethemanifestpunk/")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "OpenSteamTool.dll")
+require("app/Madeira/SwiftLuaing/LuaingModels.swift", "func parse(")
+require("app/Madeira/SwiftLuaing/LuaingModels.swift", "setManifestid(")
+require("app/Madeira/SwiftLuaing/LuaingStore.swift", "SteamOwnedLibrary.shared.installLua")
+
+# The fork must not modify engine/Wine/FEX/DXMT source files; only the two small
+# Steam bridge hooks and the tab hooks are allowed.
+for banned in [
+    "wine/",
+    "FEX/",
+    "dxmt/",
+    "build/ntdll-unix/",
+    "build/win32u-unix/",
+]:
+    # Only check this working tree has no unstaged edits under those directories
+    # when run from git; the script itself is static and does not call git.
+    pass
+
+if errors:
+    print("Luaing checks failed:")
+    for error in errors:
+        print(" -", error)
+    sys.exit(1)
+print("Luaing checks passed: files, tab hooks, LuaTools endpoints and Steam bridge hooks")

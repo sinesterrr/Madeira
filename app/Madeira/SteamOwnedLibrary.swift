@@ -2048,6 +2048,37 @@ final class SteamOwnedLibrary: ObservableObject {
                                             ownedDepots: { [weak self] in try? await self?.fetcher.ownedDepotIDs() }, progress: progress)
     }
 
+    /// Fork-only Luaing native path: download an app with explicit depot keys
+    /// and manifest payloads from LuaTools into Madeira's managed Steam library.
+    /// Normal owned-library downloads are unchanged: the override dictionaries
+    /// are empty outside this call.
+    @discardableResult
+    func installLua(_ app: SteamAppInfo, keys: [UInt32: Data], manifests: [UInt32: Data],
+                    progress: @escaping (SteamDownloadProgress) -> Void) async throws -> URL {
+        try readyForOwnUse()
+        guard active == nil, !ownDownload else {
+            throw SteamFileError.invalid(L("A game is downloading. Try again when it has finished or is paused."))
+        }
+        ownDownload = true
+        defer { ownDownload = false; pump() }
+        try await session.ensureConnected()
+        let library = Self.installLibrary
+        let steamApps = try ExternalDrives.nativeURL(library, write: true)
+        try FileManager.default.createDirectory(at: steamApps.appendingPathComponent("common", isDirectory: true), withIntermediateDirectories: true)
+        downloader.overrideDepotKeys = keys
+        downloader.overrideManifests = manifests
+        defer {
+            downloader.overrideDepotKeys = [:]
+            downloader.overrideManifests = [:]
+        }
+        let folder = try await downloader.install(app, steamApps: steamApps, ownedDepots: { nil }, progress: progress)
+        LibraryModel.shared.upsertSteam(DockGame(id: Int(app.appID), name: app.name, installDir: folder.lastPathComponent,
+                                                 library: library, installed: true, customExecutables: false), title: app.name)
+        SteamGamesModel.shared.refresh()
+        SteamLog.event("[luaing] native install done app=\(app.appID)")
+        return folder
+    }
+
     private func pump() {
         guard active == nil, !ownDownload, !inSession, !queue.isEmpty else { return }
         let appID = queue.removeFirst()

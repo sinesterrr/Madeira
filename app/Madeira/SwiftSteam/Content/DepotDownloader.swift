@@ -69,6 +69,11 @@ struct SteamDownloadProgress: Equatable, Sendable {
 final class DepotDownloader {
     private let session: SteamCMSession
     private var depotKeys: [UInt32: Data] = [:]
+    /// Fork-only Luaing: explicit depot keys and manifest payloads from
+    /// LuaTools for an app the signed-in account does not own. Empty for normal
+    /// Steam library downloads and repairs.
+    var overrideDepotKeys: [UInt32: Data] = [:]
+    var overrideManifests: [UInt32: Data] = [:]
     /// (steam-library-complete) The account `depotKeys` came to: another account asks Steam itself, so a depot it does
     /// not own is left out instead of failing at its manifest. Set by the owner from its switch.
     private var keyAccount: UInt64 = 0
@@ -1151,6 +1156,18 @@ final class DepotDownloader {
 
     private func fetchManifest(depotID: UInt32, appID: UInt32, manifestGID: UInt64,
                                key: Data, hosts: [String], branch: String? = nil, keep: UInt64? = nil) async throws -> DepotManifest {
+        if let raw = overrideManifests[depotID] {
+            let parseStarted = Date()
+            let manifest = try await Task.detached(priority: .userInitiated) {
+                let (manifest, _) = try Self.parseManifestKeepingPayload(raw, depotID: depotID, manifestGID: manifestGID, key: key)
+                guard !manifest.files.isEmpty else { throw SteamError.manifestFetchFailed("The supplied manifest is empty.") }
+                return manifest
+            }.value
+            manifestStats.fetched += 1
+            manifestStats.bytes += raw.count
+            manifestStats.parseSeconds += Date().timeIntervalSince(parseStarted)
+            return manifest
+        }
         let cacheFolder = manifestCacheFolder
         let cacheFile = cacheFolder?.appendingPathComponent(Self.manifestCacheName(depotID: depotID, manifestGID: manifestGID, key: key))
         if let cacheFile, FileManager.default.fileExists(atPath: cacheFile.path) {
@@ -1342,6 +1359,7 @@ final class DepotDownloader {
     }
 
     private func depotKey(depotID: UInt32, appID: UInt32) async throws -> Data {
+        if let override = overrideDepotKeys[depotID] { return override }
         if renewsDepotKeys, session.steamID != 0, session.steamID != keyAccount {
             depotKeys.removeAll()
             keyAccount = session.steamID

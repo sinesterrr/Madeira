@@ -3711,6 +3711,7 @@ struct LibraryView: View {
     /// bar stays, and every tab keeps its own place (ux-review-0044 #1, #2).
     @State private var libraryPath = NavigationPath()
     @State private var hydraPath = NavigationPath()
+    @State private var luaingPath = NavigationPath()
     @State private var storesPath = NavigationPath()
     @State private var downloadsPath = NavigationPath()
     @State private var settingsPath = NavigationPath()
@@ -8868,6 +8869,7 @@ extension LibraryView {
             TabView(selection: lookSelection) {
                 Tab(NewLookTab.library.title, systemImage: NewLookTab.library.symbol, value: NewLookTab.library) { lookStack(.library) }
                 Tab(NewLookTab.hydra.title, systemImage: NewLookTab.hydra.symbol, value: NewLookTab.hydra) { lookStack(.hydra) }
+                Tab(NewLookTab.luaing.title, systemImage: NewLookTab.luaing.symbol, value: NewLookTab.luaing) { lookStack(.luaing) }
                 Tab(NewLookTab.stores.title, systemImage: NewLookTab.stores.symbol, value: NewLookTab.stores) { lookStack(.stores) }
                 Tab(NewLookTab.downloads.title, systemImage: NewLookTab.downloads.symbol, value: NewLookTab.downloads) { lookStack(.downloads) }
                     .badge(lookDownloads.badge.map { Text(verbatim: $0) })
@@ -8916,6 +8918,11 @@ extension LibraryView {
             case .hydra:
                 NavigationStack(path: $hydraPath) {
                     HydraRootView()
+                        .modifier(NewLookTabRoot(title: item.title))
+                }
+            case .luaing:
+                NavigationStack(path: $luaingPath) {
+                    LuaingRootView()
                         .modifier(NewLookTabRoot(title: item.title))
                 }
             case .stores:
@@ -9009,6 +9016,7 @@ extension LibraryView {
         switch item {
         case .library: $libraryPath
         case .hydra: $hydraPath
+        case .luaing: $luaingPath
         case .stores: $storesPath
         case .downloads: $downloadsPath
         case .settings: $settingsPath
