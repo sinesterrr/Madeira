@@ -12,6 +12,18 @@
       "path": "display.ini",
       "source": "files/display.ini",
       "expected_result_sha256": "515fd8ef989e6f9132708859c420014a04fa1abf9d767bb19764244d4ac46384"
+    },
+    {
+      "path": "dinput8.dll",
+      "source": "files/dinput8.dll",
+      "create": true,
+      "expected_result_sha256": "bed4d8b503e5b9541c6a961c10b8ad7529d30594a8cfadff606e1916001a3e94"
+    },
+    {
+      "path": "dinput8_real.dll",
+      "source": "files/dinput8_real.dll",
+      "create": true,
+      "expected_result_sha256": "c21a948fc485fda78ade9c8d69d10882c0ea7e5e2d77b19f06059c168468d394"
     }
   ],
   "config": [
