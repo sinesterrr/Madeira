@@ -3327,6 +3327,17 @@ struct ContentView: View {
         // unless its Game details page chose "The game": then its own program starts below, like
         // any library game (SteamDirectStart).
         if let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
+            // Luaing-added games are not owned by the Steam account, so Dock's
+            // Valve licence check can never pass for them. Launch the game's own
+            // program directly instead (the same path as Steam's "The game").
+            if LuaingLaunch.isLuaingApp(appID) {
+                if let direct = LuaingLaunch.prepareDirectStart(entry, appID: appID) {
+                    launchLibraryEntry(direct, again: true)
+                } else {
+                    library.error = "Luaing could not find a Windows program in this game's folder to start."
+                }
+                return
+            }
             guard let game = MadeiraDock.games(drive: MadeiraDock.drive).first(where: { $0.id == appID }) else {
                 library.error = "Steam no longer lists this game as installed. Refresh the library and try again."; return
             }

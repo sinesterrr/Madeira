@@ -220,8 +220,12 @@ not download the game from the Luaing tab itself.
   keys/manifests for Luaing only; normal downloads unchanged),
   `SteamOwnedLibrary.swift` (`listed` merges `LuaingLibrary.shared.ownedGames()`,
   `luaingDidChange()` refresh, and `run(_:)` uses the saved Luaing `SteamAppInfo`,
-  keys and manifests instead of Steam licences when the app was added by Luaing), and
-  `project.pbxproj` registration of the four Swift files. The fork-only
+  keys and manifests instead of Steam licences when the app was added by Luaing),
+  `ContentView.swift` (before the Madeira Dock branch, `LuaingLaunch.isLuaingApp`
+  routes a Luaing game to `LuaingLaunch.prepareDirectStart`: Valve's client in
+  Dock cannot confirm an unowned Luaing licence, so the game's own `.exe` is
+  chosen and saved as `steamStart = "game"` / `steamProgram` for direct launch),
+  and `project.pbxproj` registration of the four Swift files. The fork-only
   `tests/host/check-luaing.py` static check asserts the expected endpoints, library
   registration and minimal hooks.
 

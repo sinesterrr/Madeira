@@ -388,6 +388,55 @@ final class LuaingStore: ObservableObject {
     }
 }
 
+/// Luaing-added games are not owned by the signed-in Steam account, so Valve's
+/// client in Madeira Dock cannot confirm their licence. They launch as their own
+/// program instead (SteamDirectStart, "The game"): pick the main .exe from the
+/// downloaded folder and save the direct-start library entry.
+@MainActor
+enum LuaingLaunch {
+    static func isLuaingApp(_ appID: Int) -> Bool {
+        LuaingLibrary.shared.game(appID: UInt32(appID)) != nil
+    }
+
+    /// Configure and save a Luaing game for direct launch. Returns the updated
+    /// entry, or nil when the installed folder has no runnable program.
+    static func prepareDirectStart(_ original: LibraryEntry, appID: Int) -> LibraryEntry? {
+        guard var entry = LibraryModel.shared.entries.first(where: { $0.id == original.id }) else { return nil }
+        if entry.startsSteamGameDirectly, let program = entry.steamProgram, !program.isEmpty {
+            return entry
+        }
+        let folder = MadeiraDock.drive.appendingPathComponent(entry.relativePath, isDirectory: true)
+        let programs = SteamDirectStart.programs(in: folder)
+        guard !programs.isEmpty else { return nil }
+        let titleKey = entry.title.lowercased().filter { $0.isLetter || $0.isNumber }
+        func score(_ program: String) -> Int {
+            let lower = program.lowercased()
+            let base = (lower as NSString).deletingPathExtension
+            let baseKey = base.filter { $0.isLetter || $0.isNumber }
+            var value = 0
+            if !titleKey.isEmpty, baseKey.contains(titleKey) || titleKey.contains(baseKey) { value += 100 }
+            if lower.contains("/") { value -= 5 }
+            let bad = ["crashhandler", "unins", "uninstall", "setup", "redist", "vcredist", "dxsetup", "dotnet", "helper", "report"]
+            if bad.contains(where: { lower.contains($0) }) { value -= 80 }
+            return value
+        }
+        let ranked = programs.sorted { a, b in
+            let sa = score(a), sb = score(b)
+            return sa != sb ? sa > sb : a.localizedStandardCompare(b) == .orderedAscending
+        }
+        guard let program = ranked.first else { return nil }
+        entry.steamStart = SteamDirectStart.mode
+        entry.steamProgram = program
+        entry.steamProgramArguments = nil
+        entry.steamProgramFolder = nil
+        entry.steamProgramSource = "luaing"
+        entry.steamMetadataInstall = nil
+        LibraryModel.shared.save(entry)
+        LogStore.shared.log("[luaing] direct start app=\(appID) program=\(program) (Steam Dock cannot confirm an unowned Luaing licence)")
+        return entry
+    }
+}
+
 /// Persistent list of games added through Luaing. `SteamOwnedLibrary.listed`
 /// merges these as not-installed games, and the normal Steam download path
 /// uses their keys/manifests instead of asking Steam for a licence.
