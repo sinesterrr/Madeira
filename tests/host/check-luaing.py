@@ -46,7 +46,7 @@ require("app/Madeira/SteamOwnedLibrary.swift", "LuaingLibrary.shared.ownedGames(
 require("app/Madeira/SteamOwnedLibrary.swift", "func luaingDidChange()")
 require("app/Madeira/SteamOwnedLibrary.swift", "LuaingLibrary.shared.game(appID: UInt32(appID))")
 require("app/Madeira/SteamOwnedLibrary.swift", "downloader.overrideDepotKeys = try luaingApp.depotKeys()")
-require("app/Madeira/SteamOwnedLibrary.swift", "downloader.overrideManifests = try luaingApp.loadManifests()")
+require("app/Madeira/SteamOwnedLibrary.swift", "downloader.overrideManifests = try LuaingLibrary.shared.loadManifests(for: luaingApp)")
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "/api/auth/code/redeem")
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "/api/manifest/download")
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "/api/givemethemanifestpunk/")

@@ -2177,7 +2177,7 @@ final class SteamOwnedLibrary: ObservableObject {
             let luaingDepotIDs = luaingApp.map { Set($0.depots.map(\.depotID)) }
             if let luaingApp {
                 downloader.overrideDepotKeys = try luaingApp.depotKeys()
-                downloader.overrideManifests = try luaingApp.loadManifests()
+                downloader.overrideManifests = try LuaingLibrary.shared.loadManifests(for: luaingApp)
             }
             let folder = try await downloader.install(info, steamApps: steamApps,
                                                       ownedDepots: { [weak self] in
