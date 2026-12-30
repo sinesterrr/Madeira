@@ -260,6 +260,12 @@ final class LuaingStore: ObservableObject {
             setMessage(jobID, "Writing LuaTools files to Wine Steam…")
             try LuaingClient.writeLuaFiles(pack: LuaingLuaPack(luaText: pack.luaText, manifestFiles: manifests),
                                            appID: game.id, manifests: manifests)
+            setMessage(jobID, "Preparing Steam unlocker…")
+            do {
+                try await LuaingClient.ensureBetterSteamTools()
+            } catch {
+                SteamLog.event("[luaing] BetterSteamTools setup deferred: \(error.localizedDescription)")
+            }
 
             let record = LuaingAddedGame(appID: UInt32(game.id), name: game.name, installDir: installDir,
                                          source: usedSource, addedAt: Date(), depots: addedDepots,
@@ -409,51 +415,28 @@ final class LuaingStore: ObservableObject {
     }
 }
 
-/// Luaing-added games are not owned by the signed-in Steam account, so Valve's
-/// client in Madeira Dock cannot confirm their licence. They launch as their own
-/// program instead (SteamDirectStart, "The game"): pick the main .exe from the
-/// downloaded folder and save the direct-start library entry.
+/// Luaing-added games are not owned by the signed-in Steam account. Dock
+/// launches them through Valve's client with OpenSteamTool loaded from the
+/// Steam folder (build/dock-patches/0021), which supplies the Lua licence and
+/// CloudRedirect hooks. If an older entry was saved as "The game" (direct
+/// launch), clear it so the game goes through Dock again.
 @MainActor
 enum LuaingLaunch {
     static func isLuaingApp(_ appID: Int) -> Bool {
         LuaingLibrary.shared.game(appID: UInt32(appID)) != nil
     }
 
-    /// Configure and save a Luaing game for direct launch. Returns the updated
-    /// entry, or nil when the installed folder has no runnable program.
-    static func prepareDirectStart(_ original: LibraryEntry, appID: Int) -> LibraryEntry? {
+    static func prepareDockStart(_ original: LibraryEntry) -> LibraryEntry? {
         guard var entry = LibraryModel.shared.entries.first(where: { $0.id == original.id }) else { return nil }
-        if entry.startsSteamGameDirectly, let program = entry.steamProgram, !program.isEmpty {
-            return entry
-        }
-        let folder = MadeiraDock.drive.appendingPathComponent(entry.relativePath, isDirectory: true)
-        let programs = SteamDirectStart.programs(in: folder)
-        guard !programs.isEmpty else { return nil }
-        let titleKey = entry.title.lowercased().filter { $0.isLetter || $0.isNumber }
-        func score(_ program: String) -> Int {
-            let lower = program.lowercased()
-            let base = (lower as NSString).deletingPathExtension
-            let baseKey = base.filter { $0.isLetter || $0.isNumber }
-            var value = 0
-            if !titleKey.isEmpty, baseKey.contains(titleKey) || titleKey.contains(baseKey) { value += 100 }
-            if lower.contains("/") { value -= 5 }
-            let bad = ["crashhandler", "unins", "uninstall", "setup", "redist", "vcredist", "dxsetup", "dotnet", "helper", "report"]
-            if bad.contains(where: { lower.contains($0) }) { value -= 80 }
-            return value
-        }
-        let ranked = programs.sorted { a, b in
-            let sa = score(a), sb = score(b)
-            return sa != sb ? sa > sb : a.localizedStandardCompare(b) == .orderedAscending
-        }
-        guard let program = ranked.first else { return nil }
-        entry.steamStart = SteamDirectStart.mode
-        entry.steamProgram = program
+        guard entry.startsSteamGameDirectly else { return entry }
+        entry.steamStart = nil
+        entry.steamProgram = nil
         entry.steamProgramArguments = nil
         entry.steamProgramFolder = nil
-        entry.steamProgramSource = "luaing"
+        entry.steamProgramSource = nil
         entry.steamMetadataInstall = nil
         LibraryModel.shared.save(entry)
-        LogStore.shared.log("[luaing] direct start app=\(appID) program=\(program) (Steam Dock cannot confirm an unowned Luaing licence)")
+        LogStore.shared.log("[luaing] using Madeira Dock with BetterSteamTools for app=\(entry.steamAppID ?? 0)")
         return entry
     }
 }

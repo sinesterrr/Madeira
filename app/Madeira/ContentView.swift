@@ -3232,6 +3232,7 @@ struct ContentView: View {
 
     /// (memory-plus-notice) The game Play waits with while the "Memory+ is off" notice is up.
     @State private var memoryPlusHeld: LibraryEntry?
+    @State private var luaingUnlockerInstalling = false
 
     /// A Play the player tapped: on a copy without Memory+ the notice comes first, once per app run.
     private func playFromLibrary(_ entry: LibraryEntry) {
@@ -3326,18 +3327,36 @@ struct ContentView: View {
         // A Steam game starts through Madeira Dock with its own launch profile (SteamGames.swift),
         // unless its Game details page chose "The game": then its own program starts below, like
         // any library game (SteamDirectStart).
-        if let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
-            // Luaing-added games are not owned by the Steam account, so Dock's
-            // Valve licence check can never pass for them. Launch the game's own
-            // program directly instead (the same path as Steam's "The game").
-            if LuaingLaunch.isLuaingApp(appID) {
-                if let direct = LuaingLaunch.prepareDirectStart(entry, appID: appID) {
-                    launchLibraryEntry(direct, again: true)
+        if let appID = entry.steamAppID, LuaingLaunch.isLuaingApp(appID) {
+            // Luaing games launch through Madeira Dock with BetterSteamTools
+            // (OpenSteamTool.dll loaded by dockhost) so Valve's client sees the
+            // .lua licence and CloudRedirect can redirect Steam Cloud saves.
+            if entry.startsSteamGameDirectly {
+                if let dock = LuaingLaunch.prepareDockStart(entry) {
+                    launchLibraryEntry(dock, again: true)
                 } else {
-                    library.error = "Luaing could not find a Windows program in this game's folder to start."
+                    library.error = "Could not restore Madeira Dock launch for this Luaing game."
                 }
                 return
             }
+            if !LuaingClient.steamUnlockerInstalled() {
+                guard !luaingUnlockerInstalling else { return }
+                luaingUnlockerInstalling = true
+                LogStore.shared.log("[luaing] installing BetterSteamTools before Dock launch app=\(appID)")
+                Task { @MainActor in
+                    do {
+                        try await LuaingClient.ensureBetterSteamTools()
+                        luaingUnlockerInstalling = false
+                        launchLibraryEntry(asStored(entry), again: true)
+                    } catch {
+                        luaingUnlockerInstalling = false
+                        library.error = "Luaing Steam unlocker setup failed: \(error.localizedDescription)"
+                    }
+                }
+                return
+            }
+        }
+        if let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
             guard let game = MadeiraDock.games(drive: MadeiraDock.drive).first(where: { $0.id == appID }) else {
                 library.error = "Steam no longer lists this game as installed. Refresh the library and try again."; return
             }

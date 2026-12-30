@@ -832,6 +832,24 @@ enum LuaingClient {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    static func steamUnlockerInstalled() -> Bool {
+        guard let root = try? requireSteamRoot() else { return false }
+        let fm = FileManager.default
+        let names = ["dwmapi.dll", "xinput1_4.dll", "OpenSteamTool.dll", "opensteamtool.toml"]
+        guard names.allSatisfy({ fm.fileExists(atPath: root.appendingPathComponent($0).path) }) else { return false }
+        let override = (MadeiraConfig.get("env.WINEDLLOVERRIDES") ?? "").lowercased()
+        return override.contains("dwmapi=") && override.contains("xinput1_4=")
+    }
+
+    static func ensureBetterSteamTools(progress: @escaping (String) -> Void = { _ in }) async throws {
+        if steamUnlockerInstalled() {
+            try ensureOpenSteamToolConfig(root: requireSteamRoot())
+            ensureWineOverride()
+            return
+        }
+        try await installBetterSteamTools(progress: progress)
+    }
+
     static func installBetterSteamTools(progress: @escaping (String) -> Void = { _ in }) async throws {
         let root = try requireSteamRoot()
         progress("Checking BetterSteamTools update…")

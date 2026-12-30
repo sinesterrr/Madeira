@@ -12,18 +12,36 @@
 set -eu
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 S="$R/madeira-dock"
-# The pinned Madeira Dock commit already holds every patch in this folder (its .madeira-patches file says so).
-if [ "${1:-}" != --revert ] && [ -f "$S/.madeira-patches" ]; then echo "dock-patches: in the pinned commit"; exit 0; fi
+# A pinned Madeira Dock commit may already hold the older patches in this folder
+# (its .madeira-patches file says so). Still run the stack check so any newer patch
+# added here (for example 0021-opensteamtool) is applied on top of that commit.
 shopt -s nullglob
 patches=("$R"/build/dock-patches/*.patch)
-# Nothing to do without patches (and bash 3.2 under set -u rejects "${patches[@]}" when empty).
 [ ${#patches[@]} -gt 0 ] || exit 0
 if [ "${1:-}" = --revert ]; then
+    # Patches already inside the pinned madeira-dock commit cannot be reversed
+    # out without damaging the submodule working tree; leave them in place.
+    if [ -f "$S/.madeira-patches" ]; then exit 0; fi
     for ((i = ${#patches[@]} - 1; i >= 0; i--)); do
         p="${patches[$i]}"
         if git -C "$S" apply --reverse --check "$p" 2>/dev/null; then
             git -C "$S" apply --reverse "$p"
             echo "dock-patches: reverted $(basename "$p")"
+        fi
+    done
+    exit 0
+fi
+if [ -f "$S/.madeira-patches" ]; then
+    # The pinned commit already holds the older patches (and later ones may have
+    # changed their context). Skip those; apply any new patch that forward-applies.
+    for p in "${patches[@]}"; do
+        if git -C "$S" apply --reverse --check "$p" 2>/dev/null; then
+            echo "dock-patches: $(basename "$p") already applied"
+        elif git -C "$S" apply --check "$p" 2>/dev/null; then
+            git -C "$S" apply "$p"
+            echo "dock-patches: applied $(basename "$p")"
+        else
+            echo "dock-patches: $(basename "$p") already in pinned commit"
         fi
     done
     exit 0

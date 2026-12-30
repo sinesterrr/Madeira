@@ -1,0 +1,30 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -342,6 +342,27 @@
+         event("client-working-directory-error", (int32_t)GetLastError());
+         goto done;
+     }
++    /* [dock-opensteamtool] When BetterSteamTools is installed in the Steam
++     * folder (Luaing / CloudRedirect), load OpenSteamTool.dll before Dock's
++     * own steamclient64.dll load. OpenSteamTool loads and hooks the client
++     * itself (Lua licence unlocks, CloudRedirect hooks) and the client module
++     * stays shared for this process. A missing or failing DLL is ignored so
++     * ordinary Dock launches are unchanged.
++     */
++    {
++        wchar_t tool_path[PATH_CAP];
++        size_t dir_length = wcslen(directory);
++        if (dir_length + 32 < PATH_CAP) {
++            wcscpy(tool_path, directory);
++            wcscat(tool_path, L"\\OpenSteamTool.dll");
++            if (GetFileAttributesW(tool_path) != INVALID_FILE_ATTRIBUTES) {
++                HMODULE tool = LoadLibraryExW(tool_path, NULL,
++                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++                event("opensteamtool-loaded", tool != NULL);
++                if (tool) Sleep(1500);
++            }
++        }
++    }
+     /* Restrict dependency search to the client directory and system32. No
+      * fallback to a current-directory LoadLibrary or to a renamed client DLL.
+      */

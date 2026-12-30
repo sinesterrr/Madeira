@@ -595,7 +595,9 @@ actor SteamRuntimeInstaller {
     /// Everything else in the Steam folder is the client and moves; these stay.
     static func reseedKeeps(_ name: String) -> Bool {
         let n = name.lowercased()
-        return ["steamapps", "userdata", "config", "logs", "dumps"].contains(n) || n.hasPrefix("ssfn")
+        return ["steamapps", "userdata", "config", "logs", "dumps",
+                "dwmapi.dll", "xinput1_4.dll", "opensteamtool.dll", "opensteamtool.toml",
+                "cloud_redirect.dll"].contains(n) || n.hasPrefix("ssfn")
             || n.hasPrefix(".madeira-client-bak-") || n.hasPrefix(".dock-")
     }
     /// (dock-client-choice) `switching`: the change from one supported build to the one Settings chose. Same steps as the

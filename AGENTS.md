@@ -226,10 +226,14 @@ not download the game from the Luaing tab itself.
   `SteamOwnedLibrary.swift` (`listed` merges `LuaingLibrary.shared.ownedGames()`,
   `luaingDidChange()` refresh, and `run(_:)` uses the saved Luaing `SteamAppInfo`,
   keys and manifests instead of Steam licences when the app was added by Luaing),
-  `ContentView.swift` (before the Madeira Dock branch, `LuaingLaunch.isLuaingApp`
-  routes a Luaing game to `LuaingLaunch.prepareDirectStart`: Valve's client in
-  Dock cannot confirm an unowned Luaing licence, so the game's own `.exe` is
-  chosen and saved as `steamStart = "game"` / `steamProgram` for direct launch),
+  `ContentView.swift` (before the Madeira Dock branch, a Luaing game ensures
+  BetterSteamTools via `LuaingClient.ensureBetterSteamTools()` and stays on the
+  Dock path; an old direct-start entry is reset by `LuaingLaunch.prepareDockStart`),
+  `SteamRuntime.swift` (`reseedKeeps` preserves BetterSteamTools/CloudRedirect files),
+  `build/dock-patches/0021-dock-load-opensteamtool.patch` (dockhost loads
+  `OpenSteamTool.dll` from the Steam folder before its own `steamclient64.dll`
+  load, so Dock gets the Lua licence and CloudRedirect cloud-save hooks; patch stack
+  still applies on the pinned `.madeira-patches` submodule via the updated `apply.sh`),
   and `project.pbxproj` registration of the four Swift files. The fork-only
   `tests/host/check-luaing.py` static check asserts the expected endpoints, library
   registration and minimal hooks.
