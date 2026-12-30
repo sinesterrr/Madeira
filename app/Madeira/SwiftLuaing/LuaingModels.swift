@@ -22,27 +22,6 @@ enum LuaingError: LocalizedError {
     }
 }
 
-enum LuaingMode: String, CaseIterable, Identifiable {
-    case native
-    case steamUnlocker
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .native: return "Native download"
-        case .steamUnlocker: return "Steam unlocker"
-        }
-    }
-    var detail: String {
-        switch self {
-        case .native:
-            return "Download the depots in Madeira using LuaTools keys and write the Steam install record."
-        case .steamUnlocker:
-            return "Install BetterSteamTools and the LuaTools .lua into Wine Steam; Steam then shows, unlocks and downloads the game."
-        }
-    }
-}
-
 struct LuaingSearchResult: Identifiable, Hashable {
     let id: Int
     let name: String
@@ -279,10 +258,62 @@ enum LuaingAuthStore {
     }
 }
 
+struct LuaingAddedDepot: Codable, Hashable {
+    let depotID: UInt32
+    let manifestID: UInt64
+    let keyHex: String
+    let size: UInt64
+}
+
+/// A game added from Luaing: its LuaTools depot keys and manifest IDs, kept
+/// on disk so Madeira's normal Steam library page can list it as not installed
+/// and download it later through the usual Steam download sheet.
+struct LuaingAddedGame: Codable, Identifiable, Hashable {
+    var id: Int { Int(appID) }
+    let appID: UInt32
+    let name: String
+    let installDir: String
+    let source: String
+    let addedAt: Date
+    let depots: [LuaingAddedDepot]
+    let luaText: String
+
+    var steamInfo: SteamAppInfo {
+        var info = SteamAppInfo(appID: appID)
+        info.name = name
+        info.installDir = installDir
+        info.type = .game
+        info.oslist = "windows"
+        info.branch = SteamAppInfo.publicBranch
+        info.depots = depots.map { depot in
+            var item = SteamAppInfo.DepotInfo(depotID: depot.depotID)
+            item.name = "Depot \(depot.depotID)"
+            item.oslist = "windows"
+            item.manifests = [SteamAppInfo.publicBranch: depot.manifestID]
+            item.publicSizeBytes = depot.size
+            item.publicDownloadBytes = depot.size
+            return item
+        }
+        return info
+    }
+
+    var ownedGame: SteamOwnedGame { SteamOwnedGame(steamInfo) }
+
+    func depotKeys() throws -> [UInt32: Data] {
+        var result: [UInt32: Data] = [:]
+        for depot in depots {
+            guard let key = LuaingLuaFile.hexData(depot.keyHex) else {
+                throw LuaingError.message("Depot \(depot.depotID) has an invalid key.")
+            }
+            result[depot.depotID] = key
+        }
+        return result
+    }
+}
+
 struct LuaingJob: Identifiable {
     enum State: Equatable {
         case preparing
-        case downloading
         case done
         case failed(String)
     }
@@ -290,8 +321,6 @@ struct LuaingJob: Identifiable {
     let id = UUID()
     let appID: Int
     var title: String
-    var mode: LuaingMode
     var state: State = .preparing
     var message: String = ""
-    var progress = SteamDownloadProgress()
 }

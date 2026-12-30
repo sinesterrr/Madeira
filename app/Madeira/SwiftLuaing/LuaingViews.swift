@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fork-only Luaing tab: search Steam, sign in to LuaTools, then choose the
-// native Madeira depot downloader or the Wine Steam + BetterSteamTools path.
+// Fork-only Luaing tab: search Steam, sign in to LuaTools, add a game to the
+// Steam library as not installed, then download it from Stores -> Steam like
+// any other Steam game.
 
 import SwiftUI
 
@@ -40,7 +41,7 @@ struct LuaingRootView: View {
                             .font(.largeTitle)
                             .foregroundStyle(.secondary)
                         Text("Luaing").font(.title3.weight(.semibold))
-                        Text("Search a Steam game. Add it with Madeira's native depot downloader, or install LuaTools + BetterSteamTools into Wine Steam so the game appears in Steam's library.")
+                        Text("Search a Steam game and add it to your library. It appears under Stores → Steam as not installed; tap Download there to download it with Madeira like any other Steam game.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -49,7 +50,7 @@ struct LuaingRootView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 14)], alignment: .leading, spacing: 16) {
                         ForEach(store.results) { game in
                             Button { selectedGame = game } label: {
-                                LuaingGameCard(game: game)
+                                LuaingGameCard(game: game, added: store.isAdded(game.id))
                             }
                             .buttonStyle(.plain)
                         }
@@ -69,6 +70,7 @@ struct LuaingRootView: View {
             LuaingGameSheet(game: game)
         }
         .task { await store.start() }
+        .onAppear { store.refreshAdded() }
     }
 
     private var signInCard: some View {
@@ -107,7 +109,7 @@ struct LuaingRootView: View {
                 .font(.title3)
             VStack(alignment: .leading, spacing: 4) {
                 Text(store.accountEmail ?? "LuaTools account").font(.subheadline.weight(.semibold))
-                Text(steam.signedIn ? "Steam signed in · native download ready" : "Steam not signed in · native download needs Settings › Steam")
+                Text(steam.signedIn ? "Steam signed in · added games show under Stores → Steam" : "Steam not signed in · sign in under Settings › Steam to download")
                     .font(.caption)
                     .foregroundStyle(steam.signedIn ? .secondary : .orange)
             }
@@ -160,19 +162,29 @@ struct LuaingCoverImage: View {
 
 struct LuaingGameCard: View {
     let game: LuaingSearchResult
+    let added: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             LuaingCoverImage(url: game.coverURL ?? game.steamCover)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if added {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .green)
+                            .padding(6)
+                    }
+                }
             Text(game.name)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
-            Text("App \(game.id)")
+            Text(added ? "In Library" : "App \(game.id)")
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(added ? .green : .tertiary)
         }
     }
 }
@@ -183,17 +195,14 @@ struct LuaingJobRow: View {
     private var color: Color {
         switch job.state {
         case .preparing: return .secondary
-        case .downloading: return .accentColor
         case .done: return .green
         case .failed: return .red
         }
     }
 
     private var isActive: Bool {
-        switch job.state {
-        case .preparing, .downloading: return true
-        case .done, .failed: return false
-        }
+        if case .preparing = job.state { return true }
+        return false
     }
 
     var body: some View {
@@ -201,23 +210,15 @@ struct LuaingJobRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(job.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                Text(job.mode.title)
-                    .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
-                    .foregroundStyle(.secondary)
+                Image(systemName: isActive ? "clock" : (job.state == .done ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"))
+                    .foregroundStyle(color)
             }
-            Text(job.message.isEmpty ? job.mode.title : job.message)
+            Text(job.message.isEmpty ? "Preparing…" : job.message)
                 .font(.caption)
                 .foregroundStyle(color)
                 .lineLimit(4)
             if isActive {
-                if job.progress.totalBytes > 0 {
-                    ProgressView(value: Double(min(job.progress.doneBytes, job.progress.totalBytes)),
-                                 total: Double(job.progress.totalBytes))
-                } else {
-                    ProgressView()
-                }
+                ProgressView()
             }
         }
         .padding(12)
@@ -229,15 +230,15 @@ struct LuaingGameSheet: View {
     let game: LuaingSearchResult
     @ObservedObject private var store = LuaingStore.shared
     @ObservedObject private var steam = SteamOwnedLibrary.shared
+    @ObservedObject private var games = SteamGamesModel.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var sources: [String] = ["Luie"]
-    @State private var source = UserDefaults.standard.string(forKey: "madeira.luaing.source") ?? "Luie"
-    @State private var loadingSources = false
 
     private var latestJob: LuaingJob? {
         store.jobs.first { $0.appID == game.id }
     }
     private var active: Bool { store.hasActiveJob(for: game.id) }
+    private var added: Bool { store.isAdded(game.id) }
+    private var installed: Bool { games.games.contains { $0.id == game.id } }
 
     var body: some View {
         NavigationStack {
@@ -250,19 +251,22 @@ struct LuaingGameSheet: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(game.name).font(.title3.weight(.semibold)).lineLimit(4)
                             Text("Steam App \(game.id)").font(.caption).foregroundStyle(.secondary)
-                            if loadingSources {
-                                HStack(spacing: 6) { ProgressView(); Text("Checking sources…").font(.caption).foregroundStyle(.secondary) }
-                            }
+                            Text("LuaTools source: Luie").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    sourceSection
+
                     Button {
-                        start(.native)
+                        Task { await store.addToLibrary(game: game) }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            Label("Download native", systemImage: "arrow.down.circle")
+                            Label(installed ? "Installed" : (added ? "In Library" : "Add to Library"),
+                                  systemImage: installed ? "checkmark.seal.fill" : (added ? "checkmark.circle.fill" : "plus.circle"))
                                 .font(.subheadline.weight(.semibold))
-                            Text(LuaingMode.native.detail)
+                            Text(installed
+                                 ? "Already installed. Open it from your Library or Stores → Steam."
+                                 : (added
+                                    ? "Available under Stores → Steam as not installed. Tap Download there to install it with Madeira."
+                                    : "Fetch LuaTools keys and manifests and add the game as not installed. Download it later from Stores → Steam."))
                                 .font(.caption2)
                                 .multilineTextAlignment(.leading)
                                 .foregroundStyle(.secondary)
@@ -270,25 +274,19 @@ struct LuaingGameSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(active || !store.signedIn || !steam.signedIn)
-                    if !steam.signedIn {
-                        Text("Sign in to Steam in Settings › Steam for the native downloader.").font(.caption).foregroundStyle(.orange)
-                    }
-                    Button {
-                        start(.steamUnlocker)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Label("Install via Steam unlocker", systemImage: "key.horizontal")
-                                .font(.subheadline.weight(.semibold))
-                            Text(LuaingMode.steamUnlocker.detail)
-                                .font(.caption2)
-                                .multilineTextAlignment(.leading)
-                                .foregroundStyle(.secondary)
+                    .disabled(active || added || installed || !store.signedIn)
+
+                    if added && !installed {
+                        Button(role: .destructive) {
+                            store.removeFromLibrary(appID: game.id)
+                            dismiss()
+                        } label: {
+                            Label("Remove from Luaing library", systemImage: "trash")
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .buttonStyle(.bordered)
+                        .disabled(active)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(active || !store.signedIn)
+
                     if let job = latestJob {
                         LuaingJobRow(job: job)
                     }
@@ -296,56 +294,25 @@ struct LuaingGameSheet: View {
                         Text(store.errorMessage).font(.caption).foregroundStyle(.red)
                     }
                     if !store.signedIn {
-                        Text("Sign in to LuaTools at the top of the Luaing tab first.").font(.caption).foregroundStyle(.orange)
+                        Text("Sign in to LuaTools at the top of the Luaing tab first.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if !steam.signedIn {
+                        Text("Sign in to Steam in Settings › Steam to download added games from Stores → Steam.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
                     }
                 }
                 .padding(16)
             }
-            .navigationTitle("Add to Steam")
+            .navigationTitle("Add to Library")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
             }
-        }
-        .task { await loadSources() }
-    }
-
-    @ViewBuilder private var sourceSection: some View {
-        if sources.count > 1 {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("LuaTools source").font(.caption).foregroundStyle(.secondary)
-                Picker("LuaTools source", selection: $source) {
-                    ForEach(sources, id: \.self) { name in
-                        Text(name).tag(name)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: source) { _, newValue in
-                    UserDefaults.standard.set(newValue, forKey: "madeira.luaing.source")
-                }
-            }
-        } else {
-            HStack(spacing: 6) {
-                Text("Source").font(.caption).foregroundStyle(.secondary)
-                Text(source).font(.subheadline.weight(.medium))
-            }
-        }
-    }
-
-    private func loadSources() async {
-        loadingSources = true
-        let found = await store.sources(for: game.id)
-        sources = found
-        if !found.contains(source) { source = found.first ?? "Luie" }
-        loadingSources = false
-    }
-
-    private func start(_ mode: LuaingMode) {
-        let chosen = source
-        Task {
-            await store.install(game: game, source: chosen, mode: mode)
         }
     }
 }

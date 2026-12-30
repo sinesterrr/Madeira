@@ -149,36 +149,47 @@ only conflict on the tab hook and the Xcode project.
 
 A separate, self-contained LuaTools/Luaing tab lives in `app/Madeira/SwiftLuaing/`,
 kept out of upstream engine/Wine/FEX/DXMT code and config-catalog files so upstream
-syncs only conflict on the tab hook, two tiny Steam hooks and `project.pbxproj`.
+syncs only conflict on the tab hook, a small Steam-library hook and `project.pbxproj`.
+
+Flow: sign in to LuaTools with the Discord `/login` code, search Steam, tap a game,
+then **Add to Library**. Adding does the depot preparation (fetch the LuaTools `.lua`,
+fetch/validate the Windows depot keys and manifests, save them, write
+`config/stplug-in/<appid>.lua` + `depotcache/*.manifest` into Wine Steam) and registers
+the app in Madeira's Steam library list as **not installed**. Tapping **Download** on
+its card under **Stores → Steam** uses Madeira's normal Steam download sheet/progress,
+but supplies the saved LuaTools depot keys and manifests to `DepotDownloader`; it does
+not download the game from the Luaing tab itself.
 
 - `LuaingModels.swift`: LuaTools session model, Keychain storage (`madeira.luaing.auth`),
   Steam search result and job models, `.lua` parser for `addappid` / `setManifestid`
-  lines, and synthetic `SteamAppInfo` builder for native depot installs.
+  lines, and `LuaingAddedGame` (app ID, name, install dir, depot keys/manifest IDs,
+  raw `.lua`) persisted for the normal Steam download path.
+- `LuaingStore.swift`: `@MainActor` `LuaingStore` with auth/search state, recent add
+  jobs and `addedIDs`; `addToLibrary(game:)` fetches the LuaTools pack/manifests, saves
+  them through `LuaingLibrary` under `Application Support/Madeira/luaing/
+  (added.json + manifests/<appid>/<depot>_<manifest>.manifest)`, writes the Steam
+  prefix files, and notifies `SteamOwnedLibrary.luaingDidChange()`. No game depot is
+  downloaded here. `removeFromLibrary(appID:)` removes the saved record.
 - `LuaingClient.swift`: LuaTools Discord bot-code auth (`/api/auth/code/redeem` →
-  Supabase magiclink verify/refresh), public Steam store search, LuaTools source check
-  (`check_apis`, fallback `Luie`), manifest download (raw `.lua` or ZIP), per-depot
-  manifest download (`/api/givemethemanifestpunk/<depot>/<manifest>`), Steam prefix
-  writes (`config/stplug-in/<appid>.lua`, `depotcache/*.manifest`), Wine
-  `WINEDLLOVERRIDES` update for `dwmapi`/`xinput1_4`, and BetterSteamTools download +
-  SHA-256 verification/install into `C:\Program Files (x86)\Steam`.
-- `LuaingStore.swift`: `@MainActor` `LuaingStore` with auth/search state and install jobs.
-  Both install modes share auth/search/manifest fetching:
-  - **Native download**: parse Windows depot keys and manifest IDs, fetch any missing
-    manifests from LuaTools, then download with Madeira's `DepotDownloader` via the
-    `SteamOwnedLibrary.installLua` bridge. Writes the Lua/manifests too; requires Steam
-    signed in.
-  - **Steam unlocker**: install BetterSteamTools DLLs + `opensteamtool.toml`, write
-    the Lua/manifests into the Wine Steam prefix, let Steam unlock/download the game.
+  Supabase magiclink verify/refresh), public Steam store search, manifest download
+  (`/api/manifest/download`, raw `.lua` or ZIP), per-depot manifest download
+  (`/api/givemethemanifestpunk/<depot>/<manifest>`), and Steam prefix writes. The
+  earlier optional BetterSteamTools download/install helpers remain in this file but
+  are not used by the Add to Library flow.
 - `LuaingViews.swift`: top-level **Luaing** tab search UI, Discord code sign-in card,
-  game detail sheet with source check and separate **Download native** and
-  **Install via Steam unlocker** buttons, and job/progress rows.
+  added badges, recent add rows, and a game sheet with one **Add to Library** button
+  (plus **Remove from Luaing library** when added). It tells the user to open
+  **Stores → Steam** and tap Download.
 - Upstream hooks are minimal: `NewLook.swift` (`NewLookTab.luaing`, title Luaing,
   symbol `key.horizontal`, step ring), `Library.swift` (`luaingPath`, iOS 18 Tab,
-  `.luaing` stack/path), `DepotDownloader.swift` (override depot keys/manifests only
-  used by Luaing; normal downloads unchanged), `SteamOwnedLibrary.swift`
-  (`installLua` bridge), and `project.pbxproj` registration of the four Swift files.
-  The fork-only `tests/host/check-luaing.py` static check asserts the upstream files
-  retain their normal paths and only have the expected hooks.
+  `.luaing` stack/path), `DepotDownloader.swift` (empty-by-default override depot
+  keys/manifests for Luaing only; normal downloads unchanged),
+  `SteamOwnedLibrary.swift` (`listed` merges `LuaingLibrary.shared.ownedGames()`,
+  `luaingDidChange()` refresh, and `run(_:)` uses the saved Luaing `SteamAppInfo`,
+  keys and manifests instead of Steam licences when the app was added by Luaing), and
+  `project.pbxproj` registration of the four Swift files. The fork-only
+  `tests/host/check-luaing.py` static check asserts the expected endpoints, library
+  registration and minimal hooks.
 
 ## Game bring-up diagnostics, anti-tamper and MGSV findings (2026-12-28)
 

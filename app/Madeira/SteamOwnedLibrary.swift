@@ -335,8 +335,21 @@ final class SteamOwnedLibrary: ObservableObject {
     @Published private(set) var otherGames: [SteamOwnedGame] = [] { didSet { ownedRevision &+= 1 } }
     /// App ID -> the saved account that owns it (games in `otherGames` only).
     private(set) var otherOwners: [Int: String] = [:]
-    /// What the library lists: the signed-in account's games, then the other accounts'.
-    var listed: [SteamOwnedGame] { otherGames.isEmpty ? owned : owned + otherGames }
+    /// What the library lists: the signed-in account's games, then the other accounts',
+    /// then fork-only Luaing-added games (not installed until downloaded from Stores -> Steam).
+    var listed: [SteamOwnedGame] {
+        let base = otherGames.isEmpty ? owned : owned + otherGames
+        let luaing = LuaingLibrary.shared.ownedGames()
+        guard !luaing.isEmpty else { return base }
+        let known = Set(base.map(\.id))
+        return base + luaing.filter { !known.contains($0.id) }
+    }
+
+    /// Fork-only: Luaing added or removed a game, so views and the by-ID lookup refresh.
+    func luaingDidChange() {
+        ownedRevision &+= 1
+        objectWillChange.send()
+    }
     /// Changes with every write to `owned`, so a reader can keep what it derived from the records.
     private(set) var ownedRevision = 0
     @Published private(set) var refreshing = false
@@ -2048,37 +2061,6 @@ final class SteamOwnedLibrary: ObservableObject {
                                             ownedDepots: { [weak self] in try? await self?.fetcher.ownedDepotIDs() }, progress: progress)
     }
 
-    /// Fork-only Luaing native path: download an app with explicit depot keys
-    /// and manifest payloads from LuaTools into Madeira's managed Steam library.
-    /// Normal owned-library downloads are unchanged: the override dictionaries
-    /// are empty outside this call.
-    @discardableResult
-    func installLua(_ app: SteamAppInfo, keys: [UInt32: Data], manifests: [UInt32: Data],
-                    progress: @escaping (SteamDownloadProgress) -> Void) async throws -> URL {
-        try readyForOwnUse()
-        guard active == nil, !ownDownload else {
-            throw SteamFileError.invalid(L("A game is downloading. Try again when it has finished or is paused."))
-        }
-        ownDownload = true
-        defer { ownDownload = false; pump() }
-        try await session.ensureConnected()
-        let library = Self.installLibrary
-        let steamApps = try ExternalDrives.nativeURL(library, write: true)
-        try FileManager.default.createDirectory(at: steamApps.appendingPathComponent("common", isDirectory: true), withIntermediateDirectories: true)
-        downloader.overrideDepotKeys = keys
-        downloader.overrideManifests = manifests
-        defer {
-            downloader.overrideDepotKeys = [:]
-            downloader.overrideManifests = [:]
-        }
-        let folder = try await downloader.install(app, steamApps: steamApps, ownedDepots: { nil }, progress: progress)
-        LibraryModel.shared.upsertSteam(DockGame(id: Int(app.appID), name: app.name, installDir: folder.lastPathComponent,
-                                                 library: library, installed: true, customExecutables: false), title: app.name)
-        SteamGamesModel.shared.refresh()
-        SteamLog.event("[luaing] native install done app=\(app.appID)")
-        return folder
-    }
-
     private func pump() {
         guard active == nil, !ownDownload, !inSession, !queue.isEmpty else { return }
         let appID = queue.removeFirst()
@@ -2093,6 +2075,7 @@ final class SteamOwnedLibrary: ObservableObject {
 
     private func run(_ appID: Int) async {
         var outcome = SteamDownloadBackground.Outcome.paused
+        var luaingApp: LuaingAddedGame?
         do {
             // The chosen drive is unplugged: fail rather than fill this device.
             // (external-late-drives) A drive plugged in after Madeira opened is opened now; one already open is only looked at.
@@ -2107,14 +2090,23 @@ final class SteamOwnedLibrary: ObservableObject {
             if let name = ExternalDrives.driveName(library: library), !ExternalDrives.isConnected(name) {
                 throw SteamDriveMissing(name: name)
             }
-            guard var info = try await fetcher.fetchInstallInfo(appID: UInt32(appID)) else {
-                throw SteamError.appInfoNotFound(UInt32(appID))
+            // Fork-only Luaing: a game added from the Luaing tab has no Steam licence;
+            // take its product record from the saved LuaTools .lua and keys instead.
+            luaingApp = LuaingLibrary.shared.game(appID: UInt32(appID))
+            var info: SteamAppInfo
+            if let luaingApp {
+                info = luaingApp.steamInfo
+            } else {
+                guard var fetched = try await fetcher.fetchInstallInfo(appID: UInt32(appID)) else {
+                    throw SteamError.appInfoNotFound(UInt32(appID))
+                }
+                // (steam-licensed-language) A copy without the chosen language is taken in one it has.
+                let choice = SteamLanguage.gameChoice(UInt32(appID))
+                fetched = try await downloader.licensedLanguage(fetched, ownedDepots: { try? await self.fetcher.ownedDepotIDs() },
+                                                               fetch: { try await self.fetcher.fetchInstallInfo(appID: UInt32(appID)) })
+                if SteamLanguage.gameChoice(UInt32(appID)) != choice { SteamGameLanguageChoices.shared.objectWillChange.send() }
+                info = fetched
             }
-            // (steam-licensed-language) A copy without the chosen language is taken in one it has.
-            let choice = SteamLanguage.gameChoice(UInt32(appID))
-            info = try await downloader.licensedLanguage(info, ownedDepots: { try? await self.fetcher.ownedDepotIDs() },
-                                                         fetch: { try await self.fetcher.fetchInstallInfo(appID: UInt32(appID)) })
-            if SteamLanguage.gameChoice(UInt32(appID)) != choice { SteamGameLanguageChoices.shared.objectWillChange.send() }
             // An installed game stays in the folder its record names, also when Steam's
             // folder name for the game has changed since (its saves, settings and mods are there).
             if SteamInstallFiles.downloadSafe, !info.installDir.isEmpty,
@@ -2171,13 +2163,23 @@ final class SteamOwnedLibrary: ObservableObject {
                 setHadFiles(appID, !((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty)
             }
             SteamLog.event("[steam-depot] install app=\(appID) library=\(library)")
+            let luaingDepotIDs = luaingApp.map { Set($0.depots.map(\.depotID)) }
+            if let luaingApp {
+                downloader.overrideDepotKeys = try luaingApp.depotKeys()
+                downloader.overrideManifests = try luaingApp.loadManifests()
+            }
             let folder = try await downloader.install(info, steamApps: steamApps,
                                                       ownedDepots: { [weak self] in
+                if let luaingDepotIDs { return luaingDepotIDs }
                 let licensed = try? await self?.fetcher.ownedDepotIDs()
                 return licensed.map { $0.union(dlcDepots) } ?? (dlcDepots.isEmpty ? nil : dlcDepots)
             }) { [weak self] progress in
                 self?.downloads[appID]?.progress = progress
                 SteamDownloadBackground.shared.progress(progress)
+            }
+            if luaingApp != nil {
+                downloader.overrideDepotKeys = [:]
+                downloader.overrideManifests = [:]
             }
             downloads[appID] = nil
             // A new library on a drive is listed for Dock and Valve's client.
@@ -2191,6 +2193,10 @@ final class SteamOwnedLibrary: ObservableObject {
             SteamGamesModel.shared.refresh()
             outcome = .completed
         } catch {
+            if luaingApp != nil {
+                downloader.overrideDepotKeys = [:]
+                downloader.overrideManifests = [:]
+            }
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
                 if downloads[appID] != nil { downloads[appID]?.state = .paused }
                 SteamLog.event("[steam-depot] paused app=\(appID)")

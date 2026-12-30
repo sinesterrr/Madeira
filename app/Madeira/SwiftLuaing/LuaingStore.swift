@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fork-only Luaing state: Discord/LuaTools login, Steam search and the two
-// install paths (native Madeira DepotDownloader or Wine Steam + BetterSteamTools).
+// Fork-only Luaing state: Discord/LuaTools login, Steam search and adding a
+// LuaTools game to the Steam library as not installed. The actual download is
+// done later from Stores -> Steam through Madeira's normal Steam downloader.
 
 import Foundation
 import SwiftUI
@@ -19,6 +20,7 @@ final class LuaingStore: ObservableObject {
     @Published var authBusy = false
     @Published var errorMessage = ""
     @Published var jobs: [LuaingJob] = []
+    @Published private(set) var addedIDs: Set<Int> = []
 
     private var searchTask: Task<Void, Never>?
     private var started = false
@@ -26,6 +28,7 @@ final class LuaingStore: ObservableObject {
     private init() {}
 
     func start() async {
+        addedIDs = LuaingLibrary.shared.addedAppIDs()
         guard !started else { return }
         started = true
         guard LuaingAuthStore.load() != nil else { return }
@@ -37,6 +40,14 @@ final class LuaingStore: ObservableObject {
             signedIn = false
             accountEmail = nil
         }
+    }
+
+    func refreshAdded() {
+        addedIDs = LuaingLibrary.shared.addedAppIDs()
+    }
+
+    func isAdded(_ appID: Int) -> Bool {
+        addedIDs.contains(appID)
     }
 
     func signIn(code: String) async {
@@ -95,17 +106,11 @@ final class LuaingStore: ObservableObject {
         searching = false
     }
 
-    func sources(for appID: Int) async -> [String] {
-        await LuaingClient.sources(appID: appID)
-    }
-
     func hasActiveJob(for appID: Int) -> Bool {
         jobs.contains { job in
             guard job.appID == appID else { return false }
-            switch job.state {
-            case .preparing, .downloading: return true
-            case .done, .failed: return false
-            }
+            if case .preparing = job.state { return true }
+            return false
         }
     }
 
@@ -115,23 +120,16 @@ final class LuaingStore: ObservableObject {
         if let state { jobs[index].state = state }
     }
 
-    private func setProgress(_ id: UUID, _ progress: SteamDownloadProgress) {
-        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
-        jobs[index].progress = progress
-    }
-
-    /// Install one game. Both paths share search/auth/manifest fetching:
-    /// - `.steamUnlocker`: writes LuaTools .lua + manifests and BetterSteamTools
-    ///   into the Wine Steam folder; Steam does the unlock and download.
-    /// - `.native`: parses depot keys/manifests and downloads them with
-    ///   Madeira's DepotDownloader into the managed Steam library.
-    func install(game: LuaingSearchResult, source: String, mode: LuaingMode) async {
+    /// Fetch LuaTools' .lua and depot manifests, save them, write the Steam
+    /// prefix files, and register the app in Madeira's Steam library list as
+    /// not installed. No game depots are downloaded here.
+    func addToLibrary(game: LuaingSearchResult) async {
         guard !hasActiveJob(for: game.id) else {
             errorMessage = "This game is already being added."
             return
         }
         errorMessage = ""
-        var job = LuaingJob(appID: game.id, title: game.name, mode: mode)
+        var job = LuaingJob(appID: game.id, title: game.name)
         job.message = "Starting…"
         jobs.insert(job, at: 0)
         let jobID = job.id
@@ -141,71 +139,180 @@ final class LuaingStore: ObservableObject {
             signedIn = true
             accountEmail = session.email
 
-            setMessage(jobID, "Downloading LuaTools manifest…")
-            let pack = try await LuaingClient.downloadLuaPack(appID: game.id, source: source,
+            setMessage(jobID, "Fetching LuaTools .lua…")
+            let pack = try await LuaingClient.downloadLuaPack(appID: game.id, source: "Luie",
                                                                gameName: game.name, token: session.accessToken)
-            let lua = LuaingLuaFile.parse(pack.luaText, fallbackAppID: UInt32(game.id))
-
-            switch mode {
-            case .steamUnlocker:
-                setMessage(jobID, "Installing BetterSteamTools…")
-                try await LuaingClient.installBetterSteamTools { [weak self] message in
-                    Task { @MainActor [weak self] in self?.setMessage(jobID, message) }
-                }
-                setMessage(jobID, "Installing LuaTools files into Wine Steam…")
-                var manifests = pack.manifestFiles
-                if let lua {
-                    for depot in lua.depots {
-                        if pack.manifestData(depotID: depot.depotID, manifestID: depot.manifestID) != nil { continue }
-                        if let data = try? await LuaingClient.fetchManifest(depotID: depot.depotID,
-                                                                           manifestID: depot.manifestID,
-                                                                           token: session.accessToken) {
-                            manifests["\(depot.depotID)_\(depot.manifestID).manifest"] = data
-                        }
-                    }
-                }
-                try LuaingClient.writeLuaFiles(pack: pack, appID: game.id, manifests: manifests)
-                setMessage(jobID, "Installed into Wine Steam. Close and reopen Steam to load \(game.name).", state: .done)
-
-            case .native:
-                guard SteamOwnedLibrary.shared.signedIn else { throw LuaingError.steamNotSignedIn }
-                guard let lua else { throw LuaingError.message("Could not parse the LuaTools .lua file.") }
-                guard !lua.depots.isEmpty else {
-                    throw LuaingError.message("No Windows depot keys were found in the LuaTools .lua file.")
-                }
-                var keys: [UInt32: Data] = [:]
-                var rawManifests: [UInt32: Data] = [:]
-                var manifestFiles: [String: Data] = [:]
-                for depot in lua.depots {
-                    guard let key = depot.key else {
-                        throw LuaingError.message("Depot \(depot.depotID) has an invalid key.")
-                    }
-                    keys[depot.depotID] = key
-                    let data: Data
-                    if let bundled = pack.manifestData(depotID: depot.depotID, manifestID: depot.manifestID) {
-                        data = bundled
-                    } else {
-                        setMessage(jobID, "Fetching manifest \(depot.depotID)…")
-                        data = try await LuaingClient.fetchManifest(depotID: depot.depotID,
-                                                                     manifestID: depot.manifestID,
-                                                                     token: session.accessToken)
-                    }
-                    rawManifests[depot.depotID] = data
-                    manifestFiles["\(depot.depotID)_\(depot.manifestID).manifest"] = data
-                }
-                try? LuaingClient.writeLuaFiles(pack: pack, appID: game.id, manifests: manifestFiles)
-                let safeName = SteamInstallFiles.safeFolderName(game.name.isEmpty ? "app_\(game.id)" : game.name)
-                let installDir = safeName.isEmpty ? "app_\(game.id)" : safeName
-                let info = lua.steamAppInfo(name: game.name, installDir: installDir)
-                setMessage(jobID, "Downloading depots with Madeira…", state: .downloading)
-                let folder = try await SteamOwnedLibrary.shared.installLua(info, keys: keys, manifests: rawManifests) { [weak self] progress in
-                    Task { @MainActor [weak self] in self?.setProgress(jobID, progress) }
-                }
-                setMessage(jobID, "Installed in \(folder.lastPathComponent) and added to the Steam library.", state: .done)
+            guard let lua = LuaingLuaFile.parse(pack.luaText, fallbackAppID: UInt32(game.id)) else {
+                throw LuaingError.message("Could not parse the LuaTools .lua file.")
             }
+            guard !lua.depots.isEmpty else {
+                throw LuaingError.message("No Windows depot keys were found in the LuaTools .lua file.")
+            }
+
+            var addedDepots: [LuaingAddedDepot] = []
+            var manifests: [String: Data] = [:]
+            for depot in lua.depots {
+                guard let key = depot.key else {
+                    throw LuaingError.message("Depot \(depot.depotID) has an invalid key.")
+                }
+                let data: Data
+                if let bundled = pack.manifestData(depotID: depot.depotID, manifestID: depot.manifestID) {
+                    data = bundled
+                } else {
+                    setMessage(jobID, "Fetching depot \(depot.depotID) manifest…")
+                    data = try await LuaingClient.fetchManifest(depotID: depot.depotID,
+                                                                 manifestID: depot.manifestID,
+                                                                 token: session.accessToken)
+                }
+                manifests["\(depot.depotID)_\(depot.manifestID).manifest"] = data
+                addedDepots.append(LuaingAddedDepot(depotID: depot.depotID,
+                                                     manifestID: depot.manifestID,
+                                                     keyHex: key.hexString,
+                                                     size: depot.size))
+            }
+
+            let safeName = SteamInstallFiles.safeFolderName(game.name.isEmpty ? "app_\(game.id)" : game.name)
+            let installDir = safeName.isEmpty ? "app_\(game.id)" : safeName
+
+            setMessage(jobID, "Writing LuaTools files to Wine Steam…")
+            try LuaingClient.writeLuaFiles(pack: LuaingLuaPack(luaText: pack.luaText, manifestFiles: manifests),
+                                           appID: game.id, manifests: manifests)
+
+            let record = LuaingAddedGame(appID: UInt32(game.id), name: game.name, installDir: installDir,
+                                         source: "Luie", addedAt: Date(), depots: addedDepots,
+                                         luaText: pack.luaText)
+            try LuaingLibrary.shared.add(record, manifests: manifests)
+            addedIDs.insert(game.id)
+            SteamOwnedLibrary.shared.luaingDidChange()
+            setMessage(jobID, "Added to Steam library. Open Stores → Steam and tap Download.", state: .done)
         } catch {
             setMessage(jobID, error.localizedDescription, state: .failed(error.localizedDescription))
             errorMessage = error.localizedDescription
         }
+    }
+
+    func removeFromLibrary(appID: Int) {
+        LuaingLibrary.shared.remove(appID: UInt32(appID))
+        addedIDs.remove(appID)
+        SteamOwnedLibrary.shared.luaingDidChange()
+    }
+}
+
+/// Persistent list of games added through Luaing. `SteamOwnedLibrary.listed`
+/// merges these as not-installed games, and the normal Steam download path
+/// uses their keys/manifests instead of asking Steam for a licence.
+@MainActor
+final class LuaingLibrary {
+    static let shared = LuaingLibrary()
+
+    private(set) var games: [LuaingAddedGame] = []
+    private var loaded = false
+    private var cachedManifests: [String: Data] = [:]
+    private let fileManager = FileManager.default
+
+    private init() {}
+
+    private var root: URL {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        return base.appendingPathComponent("Madeira", isDirectory: true)
+            .appendingPathComponent("luaing", isDirectory: true)
+    }
+
+    private var indexURL: URL { root.appendingPathComponent("added.json") }
+
+    private func manifestsFolder(appID: UInt32) -> URL {
+        root.appendingPathComponent("manifests", isDirectory: true)
+            .appendingPathComponent("\(appID)", isDirectory: true)
+    }
+
+    private func manifestFile(depotID: UInt32, manifestID: UInt64, appID: UInt32) -> URL {
+        manifestsFolder(appID: appID).appendingPathComponent("\(depotID)_\(manifestID).manifest")
+    }
+
+    private func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        guard let data = try? Data(contentsOf: indexURL),
+              let decoded = try? JSONDecoder().decode([LuaingAddedGame].self, from: data) else { return }
+        games = decoded
+    }
+
+    private func save() throws {
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(games)
+        try data.write(to: indexURL, options: .atomic)
+    }
+
+    func addedAppIDs() -> Set<Int> {
+        loadIfNeeded()
+        return Set(games.map(\.id))
+    }
+
+    func contains(appID: Int) -> Bool {
+        loadIfNeeded()
+        return games.contains { $0.id == appID }
+    }
+
+    func game(appID: UInt32) -> LuaingAddedGame? {
+        loadIfNeeded()
+        return games.first { $0.appID == appID }
+    }
+
+    func ownedGames() -> [SteamOwnedGame] {
+        loadIfNeeded()
+        return games.map(\.ownedGame)
+    }
+
+    func add(_ game: LuaingAddedGame, manifests: [String: Data]) throws {
+        loadIfNeeded()
+        let folder = manifestsFolder(appID: game.appID)
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        for depot in game.depots {
+            let file = manifestFile(depotID: depot.depotID, manifestID: depot.manifestID, appID: game.appID)
+            let key = "\(depot.depotID)_\(depot.manifestID).manifest"
+            guard let data = manifests[key] ?? manifests.first(where: { $0.key.lowercased() == key.lowercased() })?.value else {
+                throw LuaingError.message("Manifest for depot \(depot.depotID) is missing.")
+            }
+            try data.write(to: file, options: .atomic)
+            cachedManifests[file.path] = data
+        }
+        if let index = games.firstIndex(where: { $0.appID == game.appID }) {
+            games[index] = game
+        } else {
+            games.append(game)
+        }
+        try save()
+    }
+
+    func remove(appID: UInt32) {
+        loadIfNeeded()
+        games.removeAll { $0.appID == appID }
+        try? fileManager.removeItem(at: manifestsFolder(appID: appID))
+        try? save()
+    }
+
+    func manifestData(for game: LuaingAddedGame, depot: LuaingAddedDepot) throws -> Data {
+        let file = manifestFile(depotID: depot.depotID, manifestID: depot.manifestID, appID: game.appID)
+        if let cached = cachedManifests[file.path] { return cached }
+        guard let data = try? Data(contentsOf: file) else {
+            throw LuaingError.message("Manifest for depot \(depot.depotID) is missing. Remove \(game.name) from Luaing and add it again.")
+        }
+        cachedManifests[file.path] = data
+        return data
+    }
+
+    func loadManifests(for game: LuaingAddedGame) throws -> [UInt32: Data] {
+        var result: [UInt32: Data] = [:]
+        for depot in game.depots {
+            result[depot.depotID] = try manifestData(for: game, depot: depot)
+        }
+        return result
+    }
+}
+
+private extension Data {
+    var hexString: String {
+        map { String(format: "%02x", $0) }.joined()
     }
 }
