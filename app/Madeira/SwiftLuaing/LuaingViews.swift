@@ -11,6 +11,7 @@ struct LuaingRootView: View {
     @State private var selectedGame: LuaingSearchResult?
     @State private var code = ""
     @State private var showSettings = false
+    @State private var showFixes = false
 
     var body: some View {
         NewLookScrollPage(refresh: { await store.searchNow(); await store.refreshAddedGames(force: true) }) { _ in
@@ -92,8 +93,15 @@ struct LuaingRootView: View {
         .sheet(isPresented: $showSettings) {
             LuaingSettingsSheet()
         }
+        .sheet(isPresented: $showFixes) {
+            LuaingFixesView()
+        }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showFixes = true } label: {
+                    Image(systemName: "wrench.and.screwdriver")
+                }
+                .accessibilityLabel("Luaing Fixes")
                 Button { showSettings = true } label: {
                     Image(systemName: "gearshape")
                 }
@@ -142,7 +150,7 @@ struct LuaingRootView: View {
                 Text(store.accountEmail ?? "LuaTools account").font(.subheadline.weight(.semibold))
                 Text(steam.signedIn ? "Steam signed in · added games show under Stores → Steam" : "Steam not signed in · sign in under Settings › Steam to download")
                     .font(.caption)
-                    .foregroundStyle(steam.signedIn ? .secondary : .orange)
+                    .foregroundStyle(steam.signedIn ? Color.secondary : Color.orange)
             }
             Spacer(minLength: 0)
             Button("Sign Out") { store.signOut() }
@@ -215,7 +223,7 @@ struct LuaingGameCard: View {
                 .foregroundStyle(.primary)
             Text(added ? "In Library" : "App \(game.id)")
                 .font(.caption2)
-                .foregroundStyle(added ? .green : .tertiary)
+                .foregroundStyle(added ? Color.green : Color.tertiary)
         }
     }
 }
@@ -426,7 +434,7 @@ struct LuaingSettingsSheet: View {
                 Section("LuaCloud cloud saves") {
                     Text(cloudEnabled ? "CloudRedirect enabled" : "CloudRedirect not enabled")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(cloudEnabled ? .green : .secondary)
+                        .foregroundStyle(cloudEnabled ? Color.green : Color.secondary)
                     SecureField("LuaCloud key (lc_…)", text: $luaCloudKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -502,5 +510,330 @@ struct LuaingSettingsSheet: View {
         } catch {
             cloudError = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Luaing Fixes (Denuvo / online-fix)
+
+struct LuaingFixesView: View {
+    @ObservedObject private var store = LuaingFixesStore.shared
+    @ObservedObject private var luaing = LuaingStore.shared
+    @ObservedObject private var steamGames = SteamGamesModel.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var myGamesOnly = true
+    @State private var selectedTagID: String?
+    @State private var selectedGame: LuaingFixGame?
+    @State private var didDefault = false
+
+    private var myIDs: Set<Int> {
+        luaing.addedIDs.union(Set(steamGames.games.filter { $0.installed }.map(\.id)))
+    }
+
+    private var filtered: [LuaingFixGame] {
+        var list = store.games
+        if myGamesOnly { list = list.filter { myIDs.contains($0.appID) } }
+        if let tag = selectedTagID { list = list.filter { $0.tagIDs.contains(tag) } }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+            list = list.filter {
+                $0.name.localizedCaseInsensitiveContains(text) || $0.appid.contains(text)
+            }
+        }
+        return list
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Button {
+                            myGamesOnly.toggle()
+                        } label: {
+                            Label("My games", systemImage: myGamesOnly ? "checkmark.circle.fill" : "circle")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(myGamesOnly ? Color.accentColor : Color.secondary)
+                        Spacer(minLength: 0)
+                        Text("\(filtered.count) games")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Button("All tags") { selectedTagID = nil }
+                                .font(.caption2.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .tint(selectedTagID == nil ? Color.accentColor : Color.secondary)
+                            ForEach(store.tags) { tag in
+                                Button(tag.name) {
+                                    selectedTagID = selectedTagID == tag.id ? nil : tag.id
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .tint(selectedTagID == tag.id ? Color.accentColor : Color.secondary)
+                            }
+                        }
+                    }
+                    if store.loading && store.games.isEmpty {
+                        HStack(spacing: 8) { ProgressView(); Text("Loading fixes…").foregroundStyle(.secondary) }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 30)
+                    } else if !store.error.isEmpty {
+                        Text(store.error).font(.caption).foregroundStyle(.red)
+                    } else if filtered.isEmpty {
+                        ContentUnavailableView {
+                            Label("No fixes found", systemImage: "wrench.and.screwdriver")
+                        } description: {
+                            Text(myGamesOnly ? "Add or install a game, or turn off My games to browse all fixes." : "Try a different search or tag.")
+                        }
+                        .padding(.top, 24)
+                    } else {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filtered) { game in
+                                Button { selectedGame = game } label: {
+                                    LuaingFixGameCard(game: game, inMyGames: myIDs.contains(game.appID))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .navigationTitle("Luaing Fixes")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search games or App ID"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await store.load(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(store.loading)
+                }
+            }
+            .task {
+                if !didDefault {
+                    didDefault = true
+                    if myIDs.isEmpty { myGamesOnly = false }
+                }
+                await store.load()
+            }
+            .sheet(item: $selectedGame) { game in
+                LuaingGameFixesSheet(game: game)
+            }
+        }
+    }
+}
+
+struct LuaingFixGameCard: View {
+    let game: LuaingFixGame
+    let inMyGames: Bool
+
+    var body: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                Color(uiColor: .secondarySystemFill)
+                if let url = game.coverURL {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Image(systemName: "wrench.and.screwdriver.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                } else {
+                    Image(systemName: "wrench.and.screwdriver.fill")
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(width: 92, height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(game.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(.primary)
+                HStack(spacing: 5) {
+                    Text(game.fixCount == 1 ? "1 fix" : "\(game.fixCount) fixes")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    if inMyGames {
+                        Text("My game")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
+                }
+                if let first = game.tags?.first {
+                    Text(first.name)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(9)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct LuaingGameFixesSheet: View {
+    let game: LuaingFixGame
+    @ObservedObject private var store = LuaingFixesStore.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 11) {
+                        ZStack {
+                            Color(uiColor: .secondarySystemFill)
+                            if let url = game.coverURL {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Image(systemName: "wrench.and.screwdriver.fill").foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .frame(width: 104, height: 58)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(game.name).font(.headline).lineLimit(2)
+                            Text(store.isInstalled(appID: game.appID) ? "Installed · fixes can be applied" : "Not installed · manifest fixes only")
+                                .font(.caption)
+                                .foregroundStyle(store.isInstalled(appID: game.appID) ? Color.green : Color.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if !store.statusMessage.isEmpty {
+                        Text(store.statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                    if !store.statusError.isEmpty {
+                        Text(store.statusError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    if store.loadingFixes {
+                        HStack(spacing: 8) { ProgressView(); Text("Loading fixes…").foregroundStyle(.secondary) }
+                    } else if store.fixes.isEmpty {
+                        Text("No fixes listed for this game.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.fixes) { fix in
+                            LuaingFixRow(game: game, fix: fix)
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .navigationTitle("Fixes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+        .task { await store.open(game) }
+    }
+}
+
+struct LuaingFixRow: View {
+    let game: LuaingFixGame
+    let fix: LuaingFixItem
+    @ObservedObject private var store = LuaingFixesStore.shared
+
+    private var installed: Bool { store.isInstalled(appID: game.appID) }
+    private var anyBusy: Bool {
+        store.isBusy(fix.id, slot: "manifest") || store.isBusy(fix.id, slot: "fix") || store.isBusy(fix.id, slot: "revert")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(fix.title).font(.subheadline.weight(.semibold))
+            if let desc = fix.description, !desc.isEmpty {
+                Text(desc)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(8)
+            }
+            if !fix.tagList.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(fix.tagList) { tag in
+                            Text(tag.name)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        }
+                    }
+                }
+            }
+            if fix.manifestAvailable || fix.fixAvailable {
+                HStack(spacing: 8) {
+                    if fix.manifestAvailable {
+                        Button {
+                            Task { await store.applyManifest(game: game, fix: fix) }
+                        } label: {
+                            Text(store.isBusy(fix.id, slot: "manifest") ? "Installing…" : "Install Manifest")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(anyBusy)
+                    }
+                    if fix.fixAvailable {
+                        if store.isApplied(fix.id) {
+                            Label("Applied", systemImage: "checkmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.green)
+                            Button("Revert") {
+                                Task { await store.revertFix(game: game, fix: fix) }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(anyBusy)
+                        } else {
+                            Button {
+                                Task { await store.applyFix(game: game, fix: fix) }
+                            } label: {
+                                Text(store.isBusy(fix.id, slot: "fix") ? "Applying…" : "Apply Fix")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(anyBusy || !installed)
+                        }
+                    }
+                }
+                if fix.fixAvailable && !installed && !store.isApplied(fix.id) {
+                    Text("Install the game first to apply the fix zip.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if fix.manifestAvailable {
+                    Text("Manifest installs a version-pinned .lua/manifests into Wine Steam; Apply Fix extracts the fix zip into the installed game folder.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            } else {
+                Text("This entry has no downloadable files.").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(11)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

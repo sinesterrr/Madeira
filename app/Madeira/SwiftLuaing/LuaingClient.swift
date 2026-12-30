@@ -294,6 +294,43 @@ enum LuaingClient {
         throw LuaingError.message("No manifest source worked. " + errors.prefix(3).joined(separator: " · "))
     }
 
+    // MARK: Fixes (Denuvo / online-fix)
+
+    static func fixListings() async throws -> (games: [LuaingFixGame], tags: [LuaingFixTag]) {
+        let url = URL(string: "\(apiBase)/api/denuvo/listings")!
+        let data = try await get(url, label: "LuaTools fixes", timeout: 30)
+        let decoded = try JSONDecoder().decode(LuaingFixListings.self, from: data)
+        return (decoded.games ?? [], decoded.tags ?? [])
+    }
+
+    static func fixes(appID: Int) async throws -> [LuaingFixItem] {
+        var components = URLComponents(string: "\(apiBase)/api/denuvo/fixes")!
+        components.queryItems = [URLQueryItem(name: "appid", value: String(appID))]
+        guard let url = components.url else { throw LuaingError.message("The LuaTools fixes link is not valid.") }
+        let data = try await get(url, label: "LuaTools fixes for \(appID)", timeout: 30)
+        let decoded = try JSONDecoder().decode(LuaingFixGameDetail.self, from: data)
+        return decoded.fixes ?? []
+    }
+
+    /// Ask LuaTools for a signed fix URL, then download the fix/manifest bytes.
+    static func downloadFix(fixID: String, slot: String, token: String) async throws -> Data {
+        var components = URLComponents(string: "\(apiBase)/api/denuvo/download")!
+        components.queryItems = [
+            URLQueryItem(name: "fix", value: fixID),
+            URLQueryItem(name: "slot", value: slot),
+        ]
+        guard let url = components.url else { throw LuaingError.message("The LuaTools fix link is not valid.") }
+        let data = try await get(url, headers: ["Authorization": "Bearer \(token)"], label: "LuaTools fix \(slot)", timeout: 90)
+        guard let signed = try? JSONDecoder().decode(LuaingFixDownloadResponse.self, from: data),
+              let link = signed.url, let fileURL = URL(string: link), !link.isEmpty else {
+            if let body = try? JSONDecoder().decode(APIErrorBody.self, from: data), let error = body.error, !error.isEmpty {
+                throw LuaingError.message(error)
+            }
+            throw LuaingError.badResponse("LuaTools did not return a fix download link.")
+        }
+        return try await get(fileURL, label: "Fix download", timeout: 180, accept: "*/*")
+    }
+
     // MARK: LuaCloud / CloudRedirect
 
     static func fetchLuaCloudKey(token: String) async throws -> String {

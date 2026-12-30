@@ -366,3 +366,72 @@ enum LuaingKeychain {
         SecItemDelete(query as CFDictionary)
     }
 }
+
+// ── LuaTools Fixes (Denuvo / online-fix) ──────────────────────────
+
+struct LuaingFixTag: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let slug: String
+    let color: String?
+}
+
+struct LuaingFixGame: Codable, Hashable, Identifiable {
+    let appid: String
+    let name: String
+    let header_image: String?
+    let fixCount: Int
+    let tags: [LuaingFixTag]?
+
+    var id: String { appid }
+    var appID: Int { Int(appid) ?? 0 }
+    var coverURL: URL? { header_image.flatMap { URL(string: $0) } }
+    var tagIDs: [String] { (tags ?? []).map(\.id) }
+}
+
+struct LuaingFixListings: Codable {
+    let games: [LuaingFixGame]?
+    let tags: [LuaingFixTag]?
+}
+
+struct LuaingFixItem: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    let description: String?
+    let tags: [LuaingFixTag]?
+    let hasManifest: Bool?
+    let hasFix: Bool?
+    let manifestFilename: String?
+    let fixFilename: String?
+    let createdAt: String?
+
+    var manifestAvailable: Bool { hasManifest ?? false }
+    var fixAvailable: Bool { hasFix ?? false }
+    var tagList: [LuaingFixTag] { tags ?? [] }
+}
+
+struct LuaingFixGameDetail: Codable {
+    let appid: String?
+    let name: String?
+    let header_image: String?
+    let fixes: [LuaingFixItem]?
+}
+
+struct LuaingFixDownloadResponse: Codable {
+    let url: String?
+}
+
+struct LuaingFixRecord: Codable {
+    struct Entry: Codable {
+        let relativePath: String
+        let action: String
+        let backupPath: String?
+        let hashAfter: String?
+        let hashBefore: String?
+    }
+
+    let appId: Int
+    let fixId: String
+    let appliedAt: String
+    let files: [Entry]
+}

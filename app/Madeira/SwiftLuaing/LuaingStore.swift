@@ -290,6 +290,8 @@ final class LuaingStore: ObservableObject {
             signedIn = true
             accountEmail = session.email
             for game in added {
+                // A Denuvo/online-fix manifest is intentionally version-pinned; leave it alone.
+                if game.source == "Fix manifest" { continue }
                 if !force, let checked = lastChecked(game.id), Date().timeIntervalSince(checked) < 24 * 60 * 60 {
                     continue
                 }
@@ -507,5 +509,408 @@ final class LuaingLibrary {
 private extension Data {
     var hexString: String {
         map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Browsing and applying LuaTools fixes (Denuvo, online-fix and other tags).
+/// Manual only: Manifest installs into Wine Steam; Fix extracts into the game
+/// folder with backups and a revert record; Revert restores the originals.
+@MainActor
+final class LuaingFixesStore: ObservableObject {
+    static let shared = LuaingFixesStore()
+
+    @Published private(set) var games: [LuaingFixGame] = []
+    @Published private(set) var tags: [LuaingFixTag] = []
+    @Published private(set) var loading = false
+    @Published var error = ""
+
+    @Published var detailGame: LuaingFixGame?
+    @Published private(set) var fixes: [LuaingFixItem] = []
+    @Published private(set) var loadingFixes = false
+    @Published private(set) var busyFixIDs: Set<String> = []
+    @Published private(set) var appliedFixIDs: Set<String> = []
+    @Published var statusMessage = ""
+    @Published var statusError = ""
+
+    private let fm = FileManager.default
+    private init() {}
+
+    func load(force: Bool = false) async {
+        guard force || games.isEmpty else { return }
+        guard !loading else { return }
+        loading = true
+        error = ""
+        defer { loading = false }
+        do {
+            let result = try await LuaingClient.fixListings()
+            games = result.games.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            tags = result.tags
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func open(_ game: LuaingFixGame) async {
+        detailGame = game
+        fixes = []
+        statusMessage = ""
+        statusError = ""
+        refreshApplied(appID: game.appID)
+        loadingFixes = true
+        defer { loadingFixes = false }
+        do {
+            fixes = try await LuaingClient.fixes(appID: game.appID)
+        } catch {
+            statusError = error.localizedDescription
+        }
+    }
+
+    func isInstalled(appID: Int) -> Bool {
+        SteamGamesModel.shared.games.contains { $0.id == appID && $0.installed }
+    }
+
+    func isApplied(_ fixID: String) -> Bool {
+        appliedFixIDs.contains(fixID)
+    }
+
+    func isBusy(_ fixID: String, slot: String) -> Bool {
+        busyFixIDs.contains("\(slot):\(fixID)")
+    }
+
+    private func setBusy(_ fixID: String, slot: String, _ busy: Bool) {
+        let key = "\(slot):\(fixID)"
+        if busy { busyFixIDs.insert(key) } else { busyFixIDs.remove(key) }
+    }
+
+    // MARK: Paths / records
+
+    private func gameFolder(appID: Int) -> URL? {
+        guard let installed = SteamGamesModel.shared.games.first(where: { $0.id == appID && $0.installed }),
+              let steamApps = try? ExternalDrives.nativeURL(installed.library) else { return nil }
+        let folder = steamApps.appendingPathComponent("common", isDirectory: true)
+            .appendingPathComponent(SteamInstallFiles.safeFolderName(installed.installDir), isDirectory: true)
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        return folder
+    }
+
+    private func safeFixKey(_ fixID: String) -> String {
+        let clean = String(fixID.map { ch -> Character in
+            if ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == "." { return ch }
+            return "_"
+        })
+        return clean.isEmpty ? "fix" : String(clean.prefix(120))
+    }
+
+    private func recordDir(_ folder: URL) -> URL {
+        folder.appendingPathComponent(".luatools-fix", isDirectory: true)
+    }
+
+    private func recordURL(_ folder: URL, fixID: String) -> URL {
+        recordDir(folder).appendingPathComponent("\(safeFixKey(fixID)).json")
+    }
+
+    private func readRecord(_ folder: URL, fixID: String) -> LuaingFixRecord? {
+        guard let data = try? Data(contentsOf: recordURL(folder, fixID: fixID)) else { return nil }
+        return try? JSONDecoder().decode(LuaingFixRecord.self, from: data)
+    }
+
+    private func writeRecord(_ record: LuaingFixRecord, folder: URL) throws {
+        let dir = recordDir(folder)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(record)
+        try data.write(to: recordURL(folder, fixID: record.fixId), options: .atomic)
+    }
+
+    private func refreshApplied(appID: Int) {
+        guard let folder = gameFolder(appID: appID),
+              let files = try? fm.contentsOfDirectory(atPath: recordDir(folder).path) else {
+            appliedFixIDs = []
+            return
+        }
+        var ids = Set<String>()
+        for name in files where name.hasSuffix(".json") {
+            let url = recordDir(folder).appendingPathComponent(name)
+            if let data = try? Data(contentsOf: url),
+               let record = try? JSONDecoder().decode(LuaingFixRecord.self, from: data) {
+                ids.insert(record.fixId)
+            }
+        }
+        appliedFixIDs = ids
+    }
+
+    private func safeRelativePath(_ raw: String) -> String? {
+        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        guard !normalized.hasPrefix("/"), !normalized.contains(":") else { return nil }
+        let parts = normalized.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !parts.isEmpty, !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        guard parts.first?.lowercased() != ".luatools-fix" else { return nil }
+        return parts.joined(separator: "/")
+    }
+
+    private func destination(in folder: URL, relative: String) -> URL {
+        folder.appendingPathComponent(relative)
+    }
+
+    private func isSymlink(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+    }
+
+    private func hash(_ data: Data) -> String { LuaingClient.sha256Hex(data) }
+
+    // MARK: Download / extract helpers
+
+    private func extractZip(_ data: Data) throws -> (root: URL, cleanup: () -> Void) {
+        let base = fm.temporaryDirectory.appendingPathComponent("luaing-fix-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let zip = base.appendingPathComponent("fix.zip")
+        try data.write(to: zip, options: .atomic)
+        let out = base.appendingPathComponent("out", isDirectory: true)
+        _ = try ItchArchive.unpackAny(zip, to: out)
+        return (out, { try? self.fm.removeItem(at: base) })
+    }
+
+    private func isZip(_ data: Data) -> Bool {
+        data.count >= 4 && data.starts(with: [0x50, 0x4b, 0x03, 0x04])
+    }
+
+    // MARK: Apply manifest fix
+
+    func applyManifest(game: LuaingFixGame, fix: LuaingFixItem) async {
+        guard !isBusy(fix.id, slot: "manifest") else { return }
+        setBusy(fix.id, slot: "manifest", true)
+        statusMessage = ""
+        statusError = ""
+        defer { setBusy(fix.id, slot: "manifest", false) }
+        do {
+            let session = try await LuaingClient.validSession()
+            let bytes = try await LuaingClient.downloadFix(fixID: fix.id, slot: "manifest", token: session.accessToken)
+            var luaText: String?
+            var manifests: [String: Data] = [:]
+            if isZip(bytes) {
+                let extracted = try extractZip(bytes)
+                defer { extracted.cleanup() }
+                if let walker = fm.enumerator(at: extracted.root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+                    for case let file as URL in walker {
+                        let lower = file.lastPathComponent.lowercased()
+                        let data = try Data(contentsOf: file)
+                        if lower.hasSuffix(".lua"), luaText == nil {
+                            luaText = String(data: data, encoding: .utf8)
+                        } else if lower.hasSuffix(".manifest") {
+                            manifests[file.lastPathComponent] = data
+                        }
+                    }
+                }
+            } else if let text = String(data: bytes, encoding: .utf8), !text.isEmpty {
+                luaText = text
+            }
+            guard let luaText, !luaText.isEmpty else {
+                throw LuaingError.badResponse("The fix manifest download contained no .lua file.")
+            }
+            let lua = LuaingLuaFile.parse(luaText, fallbackAppID: UInt32(game.appID))
+            if let lua {
+                for depot in lua.depots {
+                    let key = "\(depot.depotID)_\(depot.manifestID).manifest"
+                    if manifests[key] != nil || manifests.keys.contains(where: { $0.lowercased() == key.lowercased() }) { continue }
+                    let data = try await LuaingClient.fetchManifest(depotID: depot.depotID,
+                                                                    manifestID: depot.manifestID,
+                                                                    token: session.accessToken)
+                    manifests[key] = data
+                }
+            }
+            try LuaingClient.writeLuaFiles(pack: LuaingLuaPack(luaText: luaText, manifestFiles: manifests),
+                                           appID: game.appID, manifests: manifests)
+            if let lua, !lua.depots.isEmpty {
+                let existing = LuaingLibrary.shared.game(appID: UInt32(game.appID))
+                let installDir = existing?.installDir ?? SteamInstallFiles.safeFolderName(game.name.isEmpty ? "app_\(game.appID)" : game.name)
+                let depots = lua.depots.compactMap { depot -> LuaingAddedDepot? in
+                    guard let key = depot.key else { return nil }
+                    return LuaingAddedDepot(depotID: depot.depotID, manifestID: depot.manifestID,
+                                            keyHex: key.hexString, size: depot.size)
+                }
+                if !depots.isEmpty {
+                    let record = LuaingAddedGame(appID: UInt32(game.appID),
+                                                 name: existing?.name ?? game.name,
+                                                 installDir: installDir,
+                                                 source: "Fix manifest",
+                                                 addedAt: existing?.addedAt ?? Date(),
+                                                 depots: depots,
+                                                 luaText: luaText)
+                    try LuaingLibrary.shared.add(record, manifests: manifests)
+                    LuaingStore.shared.refreshAdded()
+                    SteamOwnedLibrary.shared.luaingDidChange()
+                }
+            }
+            statusMessage = "Manifest installed for \(game.name). Use Stores → Steam to download/update."
+        } catch {
+            statusError = error.localizedDescription
+        }
+    }
+
+    // MARK: Apply / revert game-file fix
+
+    func applyFix(game: LuaingFixGame, fix: LuaingFixItem) async {
+        guard !isBusy(fix.id, slot: "fix") else { return }
+        setBusy(fix.id, slot: "fix", true)
+        statusMessage = ""
+        statusError = ""
+        defer { setBusy(fix.id, slot: "fix", false) }
+        do {
+            guard let folder = gameFolder(appID: game.appID) else {
+                throw LuaingError.message("Install \(game.name) first, then apply the fix.")
+            }
+            if let current = LibraryModel.shared.activeEntry, current.steamAppID == game.appID {
+                throw LuaingError.message("Quit \(game.name) before applying the fix.")
+            }
+            if readRecord(folder, fixID: fix.id) != nil {
+                throw LuaingError.message("This fix is already applied. Revert it first.")
+            }
+            let session = try await LuaingClient.validSession()
+            let bytes = try await LuaingClient.downloadFix(fixID: fix.id, slot: "fix", token: session.accessToken)
+            guard isZip(bytes) else {
+                throw LuaingError.badResponse("The fix download was not a zip archive.")
+            }
+            let counts = try applyZip(bytes, to: folder, fixID: fix.id, appID: game.appID)
+            refreshApplied(appID: game.appID)
+            statusMessage = "Fix applied: \(counts.modified) file(s) modified, \(counts.added) added. You can revert it below."
+        } catch {
+            statusError = error.localizedDescription
+        }
+    }
+
+    private func applyZip(_ data: Data, to folder: URL, fixID: String, appID: Int) throws -> (modified: Int, added: Int) {
+        let extracted = try extractZip(data)
+        defer { extracted.cleanup() }
+        let rootPath = extracted.root.standardizedFileURL.path
+        var planned: [(relative: String, source: URL, dest: URL, existed: Bool)] = []
+        if let walker = fm.enumerator(at: extracted.root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) {
+            for case let file as URL in walker {
+                let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                if values.isSymbolicLink == true || isSymlink(file) { continue }
+                guard values.isRegularFile == true else { continue }
+                let path = file.standardizedFileURL.path
+                guard path.hasPrefix(rootPath + "/") else { continue }
+                let rawRel = String(path.dropFirst(rootPath.count + 1))
+                guard let rel = safeRelativePath(rawRel) else { continue }
+                let dest = destination(in: folder, relative: rel)
+                let destPath = dest.standardizedFileURL.path
+                guard destPath.hasPrefix(folder.standardizedFileURL.path + "/") else { continue }
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: dest.path, isDirectory: &isDir), isDir.boolValue { continue }
+                if isSymlink(dest) { continue }
+                planned.append((rel, file, dest, fm.fileExists(atPath: dest.path)))
+            }
+        }
+        guard !planned.isEmpty else {
+            throw LuaingError.message("The fix zip contained no safe files to apply.")
+        }
+        let fixKey = safeFixKey(fixID)
+        let recDir = recordDir(folder)
+        let backupsRoot = recDir.appendingPathComponent("backups", isDirectory: true).appendingPathComponent(fixKey, isDirectory: true)
+        try fm.createDirectory(at: backupsRoot, withIntermediateDirectories: true)
+        let provisional = LuaingFixRecord(appId: appID, fixId: fixID,
+                                          appliedAt: ISO8601DateFormatter().string(from: Date()),
+                                          files: planned.map { entry in
+            LuaingFixRecord.Entry(relativePath: entry.relative, action: entry.existed ? "modified" : "added",
+                                  backupPath: entry.existed ? "backups/\(fixKey)/\(entry.relative)" : nil,
+                                  hashAfter: nil, hashBefore: nil)
+        })
+        try writeRecord(provisional, folder: folder)
+
+        var applied: [(dest: URL, backup: URL?, existed: Bool)] = []
+        var records: [LuaingFixRecord.Entry] = []
+        do {
+            for entry in planned {
+                let newData = try Data(contentsOf: entry.source)
+                let backupRel = entry.existed ? "backups/\(fixKey)/\(entry.relative)" : nil
+                let backupURL = backupRel.map { recDir.appendingPathComponent($0) }
+                var beforeHash: String?
+                if entry.existed, let backupURL {
+                    let oldData = try Data(contentsOf: entry.dest)
+                    beforeHash = hash(oldData)
+                    try fm.createDirectory(at: backupURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try oldData.write(to: backupURL, options: .atomic)
+                }
+                try fm.createDirectory(at: entry.dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try newData.write(to: entry.dest, options: .atomic)
+                let afterHash = hash(newData)
+                applied.append((entry.dest, backupURL, entry.existed))
+                records.append(LuaingFixRecord.Entry(relativePath: entry.relative,
+                                                     action: entry.existed ? "modified" : "added",
+                                                     backupPath: backupRel,
+                                                     hashAfter: afterHash,
+                                                     hashBefore: beforeHash))
+            }
+            let final = LuaingFixRecord(appId: appID, fixId: fixID,
+                                        appliedAt: ISO8601DateFormatter().string(from: Date()),
+                                        files: records)
+            try writeRecord(final, folder: folder)
+            let modified = records.filter { $0.action == "modified" }.count
+            return (modified, records.count - modified)
+        } catch {
+            for item in applied.reversed() {
+                if item.existed, let backup = item.backup, let old = try? Data(contentsOf: backup) {
+                    try? old.write(to: item.dest, options: .atomic)
+                } else if !item.existed {
+                    try? fm.removeItem(at: item.dest)
+                }
+            }
+            try? fm.removeItem(at: recordURL(folder, fixID: fixID))
+            try? fm.removeItem(at: backupsRoot)
+            throw error
+        }
+    }
+
+    func revertFix(game: LuaingFixGame, fix: LuaingFixItem) async {
+        guard !isBusy(fix.id, slot: "revert") else { return }
+        setBusy(fix.id, slot: "revert", true)
+        statusMessage = ""
+        statusError = ""
+        defer { setBusy(fix.id, slot: "revert", false) }
+        do {
+            guard let folder = gameFolder(appID: game.appID) else {
+                throw LuaingError.message("Game folder not found.")
+            }
+            if let current = LibraryModel.shared.activeEntry, current.steamAppID == game.appID {
+                throw LuaingError.message("Quit \(game.name) before reverting the fix.")
+            }
+            guard let record = readRecord(folder, fixID: fix.id) else {
+                throw LuaingError.message("No record of this fix being applied.")
+            }
+            let recDir = recordDir(folder)
+            for entry in record.files {
+                guard let rel = safeRelativePath(entry.relativePath) else { continue }
+                let dest = destination(in: folder, relative: rel)
+                if fm.fileExists(atPath: dest.path), let after = entry.hashAfter, !after.isEmpty {
+                    let currentData = try Data(contentsOf: dest)
+                    guard hash(currentData) == after else {
+                        throw LuaingError.message("A file was changed after this fix was applied (\(rel)); revert stopped safely.")
+                    }
+                }
+            }
+            for entry in record.files.reversed() {
+                guard let rel = safeRelativePath(entry.relativePath) else { continue }
+                let dest = destination(in: folder, relative: rel)
+                if entry.action == "modified" {
+                    guard let backupRel = entry.backupPath else { continue }
+                    let backup = recDir.appendingPathComponent(backupRel)
+                    guard fm.fileExists(atPath: backup.path) else {
+                        throw LuaingError.message("Backup missing for \(rel); cannot revert safely.")
+                    }
+                    let old = try Data(contentsOf: backup)
+                    try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try old.write(to: dest, options: .atomic)
+                } else if entry.action == "added" {
+                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                }
+            }
+            let fixKey = safeFixKey(fix.id)
+            try? fm.removeItem(at: recordURL(folder, fixID: fix.id))
+            try? fm.removeItem(at: recDir.appendingPathComponent("backups", isDirectory: true).appendingPathComponent(fixKey, isDirectory: true))
+            refreshApplied(appID: game.appID)
+            statusMessage = "Fix reverted for \(game.name)."
+        } catch {
+            statusError = error.localizedDescription
+        }
     }
 }

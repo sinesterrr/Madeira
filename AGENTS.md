@@ -176,6 +176,16 @@ not download the game from the Luaing tab itself.
   (`/api/givemethemanifestpunk/<depot>/<manifest>`), and Steam prefix writes. The
   earlier optional BetterSteamTools download/install helpers remain in this file but
   are not used by the Add to Library flow.
+- Fixes: a wrench toolbar button opens `LuaingFixesView`, backed by
+  `LuaingFixesStore`. It fetches `/api/denuvo/listings` and `/api/denuvo/fixes`
+  (LuaTools' Fixes API, covering tags such as Online Fix and Denuvo Crack) with
+  search, tag filter and **My games** (Luaing-added or installed Steam games).
+  Each fix offers manual **Install Manifest** (`slot=manifest`: downloads signed
+  URL, writes pinned `.lua`/manifests to Wine Steam and updates the Luaing record;
+  auto-update skips `source == "Fix manifest"` so pinned builds stay locked) and
+  **Apply Fix** (`slot=fix`: zip extracted only into an installed, stopped game
+  folder with backups/record under `.luatools-fix/`). **Revert** verifies file
+  hashes before restoring backups/deleting added files. Nothing is auto-applied.
 - `LuaingViews.swift`: top-level **Luaing** tab search UI, Discord code sign-in card,
   added badges, recent add rows, and a game sheet with one **Add to Library** button
   (plus **Remove from Luaing library** when added). It tells the user to open
