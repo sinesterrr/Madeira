@@ -13,6 +13,8 @@ enum LuaingClient {
     static let sourceBackend = "http://167.235.229.108"
     static let sourceUserAgent = "secretgoonpoon"
     static let clientUserAgent = "LuaToolsGui/1.0 (Madeira Luaing)"
+    static let fallbackSources = ["Luie", "Ryuu", "TwentyTwo Cloud", "Sushi", "Skyflare"]
+    static let hubcapSource = "Hubcap"
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -64,11 +66,30 @@ enum LuaingClient {
         return try await perform(request, label: label)
     }
 
-    private static func get(_ url: URL, headers: [String: String] = [:], label: String, timeout: TimeInterval = 30) async throws -> Data {
+    private static func postJSONRaw(_ url: URL, body: [String: Any], headers: [String: String] = [:], label: String) async throws -> (Data, Int) {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(clientUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw LuaingError.badResponse("\(label): no HTTP response") }
+            return (data, http.statusCode)
+        } catch let error as LuaingError {
+            throw error
+        } catch {
+            throw LuaingError.message("\(label) failed: \(error.localizedDescription)")
+        }
+    }
+
+    private static func get(_ url: URL, headers: [String: String] = [:], label: String, timeout: TimeInterval = 30, accept: String = "application/json") async throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.setValue(clientUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         return try await perform(request, label: label)
     }
@@ -176,18 +197,20 @@ enum LuaingClient {
 
     static func sources(appID: Int) async -> [String] {
         var request = URLRequest(url: URL(string: "\(sourceBackend)/check_apis?appid=\(appID)")!)
-        request.timeoutInterval = 8
+        request.timeoutInterval = 5
         request.setValue(sourceUserAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let statuses = try? JSONDecoder().decode([String: String].self, from: data) else {
-            return ["Luie"]
+            return fallbackSources
         }
         var names = statuses.keys.filter { key in
             statuses[key]?.lowercased() == "available" && !key.lowercased().contains("sadie") && !key.lowercased().contains("hubcap")
         }
-        if names.isEmpty { names = ["Luie"] }
-        if let luie = names.firstIndex(where: { $0.lowercased() == "luie" }) {
+        for name in fallbackSources where !names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            names.append(name)
+        }
+        if let luie = names.firstIndex(where: { $0.caseInsensitiveCompare("Luie") == .orderedSame }) {
             names.remove(at: luie)
             names.insert("Luie", at: 0)
         }
@@ -216,6 +239,257 @@ enum LuaingClient {
             }
         }
         return LuaingLuaPack(luaText: text, manifestFiles: [:])
+    }
+
+    static func downloadHubcapPack(appID: Int, key: String) async throws -> LuaingLuaPack {
+        var components = URLComponents(string: "https://hubcapmanifest.com/api/v1/manifest/\(appID)")!
+        components.queryItems = [URLQueryItem(name: "api_key", value: key)]
+        guard let url = components.url else { throw LuaingError.message("The Hubcap link is not valid.") }
+        let data = try await get(url, label: "Hubcap manifest", timeout: 180, accept: "*/*")
+        if data.count >= 4, data.starts(with: [0x50, 0x4b, 0x03, 0x04]) {
+            return try unzipPack(data)
+        }
+        if let text = String(data: data, encoding: .utf8), !text.isEmpty {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+                if let body = try? JSONDecoder().decode(APIErrorBody.self, from: data), let error = body.error {
+                    throw LuaingError.message("Hubcap: \(error)")
+                }
+            }
+        }
+        throw LuaingError.badResponse("Hubcap returned no manifest.")
+    }
+
+    private static func isHubcapSource(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.contains("hubcap") || lower.contains("sadie")
+    }
+
+    /// Try the preferred source first, then the other known LuaTools sources and
+    /// the user's Hubcap key (if configured). Returns the pack and the source
+    /// that actually worked (saved for future update checks).
+    static func downloadLuaPackAuto(appID: Int, preferred: String?, gameName: String, token: String) async throws -> (pack: LuaingLuaPack, source: String) {
+        var candidates: [String] = []
+        func add(_ name: String) {
+            let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, clean.caseInsensitiveCompare("Auto") != .orderedSame else { return }
+            if !candidates.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) { candidates.append(clean) }
+        }
+        if let preferred { add(preferred) }
+        if let key = LuaingKeychain.load(.hubcap), !key.isEmpty { add(hubcapSource) }
+        for source in fallbackSources { add(source) }
+        var errors: [String] = []
+        for source in candidates {
+            do {
+                if isHubcapSource(source) {
+                    guard let key = LuaingKeychain.load(.hubcap), !key.isEmpty else { continue }
+                    let pack = try await downloadHubcapPack(appID: appID, key: key)
+                    return (pack, hubcapSource)
+                }
+                let pack = try await downloadLuaPack(appID: appID, source: source, gameName: gameName, token: token)
+                return (pack, source)
+            } catch {
+                errors.append("\(source): \(error.localizedDescription)")
+            }
+        }
+        throw LuaingError.message("No manifest source worked. " + errors.prefix(3).joined(separator: " · "))
+    }
+
+    // MARK: LuaCloud / CloudRedirect
+
+    static func fetchLuaCloudKey(token: String) async throws -> String {
+        let url = URL(string: "\(apiBase)/api/luacloud")!
+        let headers = ["Authorization": "Bearer \(token)"]
+        var (data, status) = try await postJSONRaw(url, body: ["action": "show-key"], headers: headers, label: "LuaCloud key")
+        if status == 404 || status == 204 {
+            (data, status) = try await postJSONRaw(url, body: ["action": "create-key"], headers: headers, label: "LuaCloud key")
+        }
+        guard (200..<300).contains(status) else {
+            if status == 401 { throw LuaingError.notSignedIn }
+            var detail = ""
+            if let body = try? JSONDecoder().decode(APIErrorBody.self, from: data), let error = body.error, !error.isEmpty {
+                detail = error
+            } else if let text = String(data: data, encoding: .utf8), !text.isEmpty {
+                detail = String(text.prefix(240))
+            }
+            throw LuaingError.message("LuaCloud key failed (HTTP \(status))\(detail.isEmpty ? "" : ": \(detail)")")
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let key = json["token"] as? String, !key.isEmpty else {
+            throw LuaingError.badResponse("LuaTools did not return a LuaCloud key.")
+        }
+        return key
+    }
+
+    static func decodeLuaCloudKey(_ raw: String) -> (userId: String, keyId: String, secret: String)? {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.hasPrefix("lc_") else { return nil }
+        var b64 = String(token.dropFirst(3))
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, !parts.contains(where: { $0.isEmpty }) else { return nil }
+        return (parts[0], parts[1], parts[2])
+    }
+
+    static func wineUserFolder() -> URL {
+        let fm = FileManager.default
+        let users = LibraryModel.drive.appendingPathComponent("users", isDirectory: true)
+        var names = [NSUserName(), "mobile", "madeira"]
+        if let existing = try? fm.contentsOfDirectory(atPath: users.path) {
+            names.append(contentsOf: existing.filter { !$0.hasPrefix(".") })
+        }
+        for name in names where !name.isEmpty {
+            let home = users.appendingPathComponent(name, isDirectory: true)
+            if fm.fileExists(atPath: home.path) { return home }
+        }
+        let fallback = users.appendingPathComponent(NSUserName().isEmpty ? "mobile" : NSUserName(), isDirectory: true)
+        try? fm.createDirectory(at: fallback, withIntermediateDirectories: true)
+        return fallback
+    }
+
+    /// Write CloudRedirect's s3_credentials.json + config.json for the LuaCloud
+    /// paste key. Plain JSON is accepted by CloudRedirect as legacy plaintext.
+    @discardableResult
+    static func applyLuaCloud(token: String) throws -> String {
+        guard let parts = decodeLuaCloudKey(token) else {
+            throw LuaingError.message("That is not a LuaCloud key (expected lc_…).")
+        }
+        let fm = FileManager.default
+        let home = wineUserFolder()
+        let dir = home.appendingPathComponent("AppData/Roaming/CloudRedirect", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let credFile = dir.appendingPathComponent("s3_credentials.json")
+        let winCred = "C:\\users\\\(home.lastPathComponent)\\AppData\\Roaming\\CloudRedirect\\s3_credentials.json"
+        let cred: [String: Any] = [
+            "access_key_id": parts.keyId,
+            "secret_access_key": parts.secret,
+            "bucket": "luacloud",
+            "endpoint": "https://cloud.lua.tools",
+            "region": "auto",
+            "key_prefix": parts.userId,
+        ]
+        let credData = try JSONSerialization.data(withJSONObject: cred, options: [.prettyPrinted, .sortedKeys])
+        try credData.write(to: credFile, options: .atomic)
+
+        let configFile = dir.appendingPathComponent("config.json")
+        var config: [String: Any] = [:]
+        if let existing = try? Data(contentsOf: configFile),
+           let json = try? JSONSerialization.jsonObject(with: existing),
+           let obj = json as? [String: Any] {
+            config = obj
+        }
+        config["provider"] = "s3"
+        config["token_path"] = winCred
+        var paths = config["token_paths"] as? [String: Any] ?? [:]
+        paths["s3"] = winCred
+        config["token_paths"] = paths
+        let configData = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
+        try configData.write(to: configFile, options: .atomic)
+        LuaingKeychain.save(token, for: .luaCloud)
+        SteamLog.event("[luaing] LuaCloud config written for user \(parts.userId)")
+        return parts.userId
+    }
+
+    static func currentLuaCloudUserId() -> String? {
+        guard let token = LuaingKeychain.load(.luaCloud), let parts = decodeLuaCloudKey(token) else { return nil }
+        let home = wineUserFolder()
+        let configFile = home.appendingPathComponent("AppData/Roaming/CloudRedirect/config.json")
+        guard let data = try? Data(contentsOf: configFile),
+              let json = try? JSONSerialization.jsonObject(with: data),
+              let obj = json as? [String: Any],
+              (obj["provider"] as? String) == "s3" else { return nil }
+        return parts.userId
+    }
+
+    private static func setOpenSteamToolCloudEnabled(root: URL, enabled: Bool) throws {
+        let fm = FileManager.default
+        let url = root.appendingPathComponent("opensteamtool.toml")
+        let val = enabled ? "true" : "false"
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var lines = text.isEmpty ? [] : text.components(separatedBy: "\n")
+        func isHeader(_ line: String) -> Bool {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return !t.hasPrefix("#") && t.hasPrefix("[")
+        }
+        if let header = lines.firstIndex(where: { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return !t.hasPrefix("#") && t.lowercased().hasPrefix("[cloud]")
+        }) {
+            var end = lines.count
+            if header + 1 < lines.count {
+                for index in (header + 1)..<lines.count where isHeader(lines[index]) { end = index; break }
+            }
+            if let found = ((header + 1)..<max(header + 1, end)).first(where: { index in
+                lines[index].trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("enabled")
+            }) {
+                lines[found] = "enabled = \(val)"
+            } else {
+                lines.insert("enabled = \(val)", at: header + 1)
+            }
+        } else {
+            if !lines.isEmpty, !lines.last!.trimmingCharacters(in: .whitespaces).isEmpty { lines.append("") }
+            lines.append("[cloud]")
+            lines.append("enabled = \(val)")
+        }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try lines.joined(separator: "\n").appending(text.isEmpty ? "\n" : (text.hasSuffix("\n") ? "" : "\n")).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    static func cloudRedirectEnabled() -> Bool {
+        guard let root = try? requireSteamRoot() else { return false }
+        let text = (try? String(contentsOf: root.appendingPathComponent("opensteamtool.toml"), encoding: .utf8)) ?? ""
+        var inCloud = false
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") { inCloud = !line.hasPrefix("#") && line.lowercased().hasPrefix("[cloud]"); continue }
+            guard inCloud, !line.hasPrefix("#") else { continue }
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            if parts.count == 2, parts[0] == "enabled" { return parts[1] == "true" }
+        }
+        return false
+    }
+
+    static func installCloudRedirect(progress: @escaping (String) -> Void = { _ in }) async throws {
+        let root = try requireSteamRoot()
+        let fm = FileManager.default
+        let bstFiles = ["dwmapi.dll", "xinput1_4.dll", "OpenSteamTool.dll"]
+        if !bstFiles.allSatisfy({ fm.fileExists(atPath: root.appendingPathComponent($0).path) }) {
+            try await installBetterSteamTools(progress: progress)
+        }
+        progress("Checking CloudRedirect release…")
+        let releaseURL = URL(string: "https://api.github.com/repos/madoiscool/CloudRedirect/releases/latest")!
+        let releaseData = try await get(releaseURL, label: "CloudRedirect release", accept: "application/vnd.github+json")
+        guard let json = try? JSONSerialization.jsonObject(with: releaseData),
+              let obj = json as? [String: Any],
+              let assets = obj["assets"] as? [[String: Any]],
+              let asset = assets.first(where: { ($0["name"] as? String)?.lowercased() == "cloud_redirect.dll" }),
+              let urlString = asset["browser_download_url"] as? String,
+              let assetURL = URL(string: urlString) else {
+            throw LuaingError.badResponse("The CloudRedirect release has no cloud_redirect.dll asset.")
+        }
+        progress("Downloading CloudRedirect…")
+        let bytes = try await get(assetURL, label: "CloudRedirect download", timeout: 120, accept: "*/*")
+        if let digest = asset["digest"] as? String, digest.lowercased().hasPrefix("sha256:") {
+            let wanted = String(digest.dropFirst(7)).lowercased()
+            guard sha256Hex(bytes) == wanted else {
+                throw LuaingError.badResponse("CloudRedirect failed its checksum.")
+            }
+        }
+        try bytes.write(to: root.appendingPathComponent("cloud_redirect.dll"), options: .atomic)
+        try ensureOpenSteamToolConfig(root: root)
+        try setOpenSteamToolCloudEnabled(root: root, enabled: true)
+        ensureWineOverride()
+        progress("CloudRedirect installed. Restart Steam to load it.")
+        SteamLog.event("[luaing] CloudRedirect installed")
+    }
+
+    static func disableCloudRedirect() throws {
+        let root = try requireSteamRoot()
+        try setOpenSteamToolCloudEnabled(root: root, enabled: false)
+        SteamLog.event("[luaing] CloudRedirect disabled")
     }
 
     private static func unzipPack(_ data: Data) throws -> LuaingLuaPack {

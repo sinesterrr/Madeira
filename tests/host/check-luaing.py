@@ -62,6 +62,17 @@ require("app/Madeira/SteamOwnedLibrary.swift", "await LuaingStore.shared.refresh
 require("app/Madeira/SwiftLuaing/LuaingViews.swift", '"Check for updates"')
 require("app/Madeira/SwiftLuaing/LuaingModels.swift", "struct LuaingAddedGame")
 require("app/Madeira/SwiftLuaing/LuaingViews.swift", '"Add to Library"')
+require("app/Madeira/SwiftLuaing/LuaingViews.swift", "LuaingSettingsSheet")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "downloadLuaPackAuto")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "hubcapmanifest.com")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "fetchLuaCloudKey")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "applyLuaCloud")
+require("app/Madeira/SwiftLuaing/LuaingClient.swift", "CloudRedirect")
+require("app/Madeira/SwiftLuaing/LuaingStore.swift", "func refreshAddedGames(")
+require("app/Madeira/SwiftLuaing/LuaingModels.swift", "enum LuaingKeychain")
+require("app/Madeira/SwiftLuaing/LuaingModels.swift", "addappid(")
+if "inDLC" in read("app/Madeira/SwiftLuaing/LuaingModels.swift"):
+    errors.append("LuaingModels.swift: DLC entries must not be skipped (inDLC)")
 
 # The fork must not modify engine/Wine/FEX/DXMT source files; only the two small
 # Steam bridge hooks and the tab hooks are allowed.

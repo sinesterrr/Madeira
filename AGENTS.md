@@ -183,6 +183,20 @@ not download the game from the Luaing tab itself.
   A **Check for updates** button and pull-to-refresh call
   `LuaingStore.refreshAddedGames(force:)`; it re-fetches LuaTools `.lua`/manifests,
   replaces changed saved records and Steam-prefix files, and reports changed games.
+- DLC: the `.lua` parser no longer skips `-- DLC` sections; keyed DLC depots and
+  manifests are kept with the base game's depots (e.g. Undertale's Soundtrack DLC
+  depot), so they download/update with the game and are recorded in its appmanifest.
+- Sources: `LuaingStore.sources(for:)` returns the fallback list (`Luie`, `Ryuu`,
+  `TwentyTwo Cloud`, `Sushi`, `Skyflare`) plus `Hubcap` when a Hubcap API key is saved
+  (`LuaingKeychain`); the game sheet has an Auto/source picker. `downloadLuaPackAuto`
+  tries the preferred source + a configured Hubcap key + fallback sources, saving the
+  source that worked. LuaCloud/CloudRedirect helpers fetch the `lc_…` key from
+  `/api/luacloud`, write CloudRedirect's `config.json` + plaintext `s3_credentials.json`
+  under Wine's `AppData/Roaming/CloudRedirect`, install BetterSteamTools if absent,
+  install `cloud_redirect.dll` from `madoiscool/CloudRedirect` (digest checked when
+  published), and set `[cloud] enabled = true` in `opensteamtool.toml`. Luaing Settings
+  has Hubcap key and LuaCloud/CloudRedirect enable/disable controls; Steam must be
+  restarted after enabling/disabling.
 - Updates: `SteamOwnedLibrary.refreshLibrary` calls `LuaingStore.refreshAddedGames()`
   automatically (throttled once per game per 24h because LuaTools caps the standard
   manifest endpoint); manual **Check for updates** forces it. For an installed Luaing

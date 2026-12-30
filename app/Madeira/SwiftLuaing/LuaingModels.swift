@@ -74,7 +74,6 @@ struct LuaingLuaFile {
         var keys: [UInt32: String] = [:]
         var osTags: [UInt32: String] = [:]
         var manifests: [UInt32: (UInt64, UInt64)] = [:]
-        var inDLC = false
 
         struct AddArgs {
             var id: UInt32
@@ -118,14 +117,7 @@ struct LuaingLuaFile {
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
-            if line.hasPrefix("--") {
-                var comment = String(line.drop(while: { $0 == "-" })).trimmingCharacters(in: .whitespaces).lowercased()
-                if comment.hasPrefix("dlc") || comment.contains("dlc's") || comment.contains("dlc (") {
-                    inDLC = true
-                }
-                _ = comment
-                continue
-            }
+            if line.hasPrefix("--") { continue }
             let pieces = line.components(separatedBy: "--")
             let code = pieces[0].trimmingCharacters(in: .whitespaces)
             let trailing = pieces.dropFirst().joined(separator: "--").lowercased()
@@ -137,7 +129,7 @@ struct LuaingLuaFile {
                     appID = id
                     continue
                 }
-                guard !inDLC, id != appID else { continue }
+                guard id != appID else { continue }
                 if trailing.contains("macos") || trailing.contains("linux") { continue }
                 if trailing.contains("windows") { osTags[id] = "windows" }
                 if args.count >= 3, let key = parseString(args[2]) {
@@ -153,7 +145,6 @@ struct LuaingLuaFile {
             if code.hasPrefix("setManifestid("), let args = parseCall(code, name: "setManifestid"),
                args.count >= 2, let first = args.first, let id = parseInt(first),
                let gidString = parseString(args[1]), let gid = UInt64(gidString) {
-                guard !inDLC else { continue }
                 let size = args.count >= 3 ? (UInt64(args[2].trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t\r\n"))) ?? 0) : 0
                 manifests[id] = (gid, size)
             }
@@ -323,4 +314,55 @@ struct LuaingJob: Identifiable {
     var title: String
     var state: State = .preparing
     var message: String = ""
+}
+
+/// Small Keychain helper for Luaing's optional Hubcap API key and LuaCloud key.
+enum LuaingKeychain {
+    enum Secret: String {
+        case hubcap = "hubcap_api_key"
+        case luaCloud = "luacloud_key"
+    }
+
+    private static let service = "madeira.luaing.secrets"
+
+    static func load(_ secret: Secret) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: secret.rawValue,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else { return nil }
+        return text
+    }
+
+    @discardableResult
+    static func save(_ text: String, for secret: Secret) -> Bool {
+        delete(secret)
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let data = clean.data(using: .utf8) else { return clean.isEmpty }
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: secret.rawValue,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrSynchronizable as String: false,
+        ]
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func delete(_ secret: Secret) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: secret.rawValue,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
 }

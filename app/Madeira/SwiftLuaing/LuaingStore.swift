@@ -108,6 +108,62 @@ final class LuaingStore: ObservableObject {
         searching = false
     }
 
+    func sources(for appID: Int) async -> [String] {
+        var names = await LuaingClient.sources(appID: appID)
+        if let key = LuaingKeychain.load(.hubcap), !key.isEmpty,
+           !names.contains(where: { $0.caseInsensitiveCompare(LuaingClient.hubcapSource) == .orderedSame }) {
+            names.append(LuaingClient.hubcapSource)
+        }
+        return names
+    }
+
+    func hubcapKey() -> String {
+        LuaingKeychain.load(.hubcap) ?? ""
+    }
+
+    func saveHubcapKey(_ key: String) {
+        LuaingKeychain.save(key, for: .hubcap)
+    }
+
+    func clearHubcapKey() {
+        LuaingKeychain.delete(.hubcap)
+    }
+
+    func luaCloudKey() -> String {
+        LuaingKeychain.load(.luaCloud) ?? ""
+    }
+
+    func fetchLuaCloudKey() async throws -> String {
+        let session = try await LuaingClient.validSession()
+        signedIn = true
+        accountEmail = session.email
+        let key = try await LuaingClient.fetchLuaCloudKey(token: session.accessToken)
+        LuaingKeychain.save(key, for: .luaCloud)
+        return key
+    }
+
+    func cloudRedirectEnabled() -> Bool {
+        LuaingClient.cloudRedirectEnabled()
+    }
+
+    func enableCloudSaves(luaCloudKey: String) async throws {
+        let trimmed = luaCloudKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key: String
+        if trimmed.isEmpty {
+            key = try await fetchLuaCloudKey()
+        } else {
+            key = trimmed
+        }
+        _ = try LuaingClient.applyLuaCloud(token: key)
+        try await LuaingClient.installCloudRedirect()
+        updateStatus = "LuaCloud cloud saves enabled. Restart Steam to load CloudRedirect."
+    }
+
+    func disableCloudSaves() throws {
+        try LuaingClient.disableCloudRedirect()
+        updateStatus = "LuaCloud cloud saves disabled. Restart Steam to apply."
+    }
+
     func hasActiveJob(for appID: Int) -> Bool {
         jobs.contains { job in
             guard job.appID == appID else { return false }
@@ -125,7 +181,7 @@ final class LuaingStore: ObservableObject {
     /// Fetch LuaTools' .lua and depot manifests, save them, write the Steam
     /// prefix files, and register the app in Madeira's Steam library list as
     /// not installed. No game depots are downloaded here.
-    func addToLibrary(game: LuaingSearchResult) async {
+    func addToLibrary(game: LuaingSearchResult, preferredSource: String = "Auto") async {
         guard !hasActiveJob(for: game.id) else {
             errorMessage = "This game is already being added."
             return
@@ -142,8 +198,12 @@ final class LuaingStore: ObservableObject {
             accountEmail = session.email
 
             setMessage(jobID, "Fetching LuaTools .lua…")
-            let pack = try await LuaingClient.downloadLuaPack(appID: game.id, source: "Luie",
-                                                               gameName: game.name, token: session.accessToken)
+            let loaded = try await LuaingClient.downloadLuaPackAuto(appID: game.id,
+                                                                     preferred: preferredSource,
+                                                                     gameName: game.name,
+                                                                     token: session.accessToken)
+            let pack = loaded.pack
+            let usedSource = loaded.source
             guard let lua = LuaingLuaFile.parse(pack.luaText, fallbackAppID: UInt32(game.id)) else {
                 throw LuaingError.message("Could not parse the LuaTools .lua file.")
             }
@@ -181,7 +241,7 @@ final class LuaingStore: ObservableObject {
                                            appID: game.id, manifests: manifests)
 
             let record = LuaingAddedGame(appID: UInt32(game.id), name: game.name, installDir: installDir,
-                                         source: "Luie", addedAt: Date(), depots: addedDepots,
+                                         source: usedSource, addedAt: Date(), depots: addedDepots,
                                          luaText: pack.luaText)
             try LuaingLibrary.shared.add(record, manifests: manifests)
             addedIDs.insert(game.id)
@@ -235,8 +295,12 @@ final class LuaingStore: ObservableObject {
                 }
                 if hasActiveJob(for: game.id) { continue }
                 do {
-                    let pack = try await LuaingClient.downloadLuaPack(appID: game.id, source: game.source,
-                                                                       gameName: game.name, token: session.accessToken)
+                    let loaded = try await LuaingClient.downloadLuaPackAuto(appID: game.id,
+                                                                             preferred: game.source,
+                                                                             gameName: game.name,
+                                                                             token: session.accessToken)
+                    let pack = loaded.pack
+                    let usedSource = loaded.source
                     guard let lua = LuaingLuaFile.parse(pack.luaText, fallbackAppID: game.appID) else {
                         throw LuaingError.message("Could not parse the LuaTools .lua file.")
                     }
@@ -283,7 +347,7 @@ final class LuaingStore: ObservableObject {
                         newManifests[name] = data
                     }
                     let updated = LuaingAddedGame(appID: game.appID, name: game.name, installDir: game.installDir,
-                                                  source: game.source, addedAt: game.addedAt, depots: newDepots,
+                                                  source: usedSource, addedAt: game.addedAt, depots: newDepots,
                                                   luaText: pack.luaText)
                     try LuaingLibrary.shared.add(updated, manifests: newManifests)
                     try? LuaingClient.writeLuaFiles(pack: LuaingLuaPack(luaText: pack.luaText, manifestFiles: newManifests),

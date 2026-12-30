@@ -10,6 +10,7 @@ struct LuaingRootView: View {
     @ObservedObject private var steam = SteamOwnedLibrary.shared
     @State private var selectedGame: LuaingSearchResult?
     @State private var code = ""
+    @State private var showSettings = false
 
     var body: some View {
         NewLookScrollPage(refresh: { await store.searchNow(); await store.refreshAddedGames(force: true) }) { _ in
@@ -87,6 +88,17 @@ struct LuaingRootView: View {
         .onChange(of: store.query) { _, _ in store.scheduleSearch() }
         .sheet(item: $selectedGame) { game in
             LuaingGameSheet(game: game)
+        }
+        .sheet(isPresented: $showSettings) {
+            LuaingSettingsSheet()
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSettings = true } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Luaing Settings")
+            }
         }
         .task { await store.start(); await store.refreshAddedGames() }
         .onAppear { store.refreshAdded() }
@@ -251,6 +263,9 @@ struct LuaingGameSheet: View {
     @ObservedObject private var steam = SteamOwnedLibrary.shared
     @ObservedObject private var games = SteamGamesModel.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var sources: [String] = ["Auto"]
+    @State private var source = UserDefaults.standard.string(forKey: "madeira.luaing.source") ?? "Auto"
+    @State private var loadingSources = false
 
     private var latestJob: LuaingJob? {
         store.jobs.first { $0.appID == game.id }
@@ -270,12 +285,16 @@ struct LuaingGameSheet: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(game.name).font(.title3.weight(.semibold)).lineLimit(4)
                             Text("Steam App \(game.id)").font(.caption).foregroundStyle(.secondary)
-                            Text("LuaTools source: Luie").font(.caption).foregroundStyle(.secondary)
+                            if loadingSources {
+                                HStack(spacing: 6) { ProgressView(); Text("Loading sources…").font(.caption).foregroundStyle(.secondary) }
+                            }
                         }
                     }
 
+                    sourceSection
+
                     Button {
-                        Task { await store.addToLibrary(game: game) }
+                        Task { await store.addToLibrary(game: game, preferredSource: source) }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Label(installed ? "Installed" : (added ? "In Library" : "Add to Library"),
@@ -332,6 +351,156 @@ struct LuaingGameSheet: View {
                     Button("Close") { dismiss() }
                 }
             }
+        }
+        .task { await loadSources() }
+    }
+
+    @ViewBuilder private var sourceSection: some View {
+        if sources.count > 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Manifest source").font(.caption).foregroundStyle(.secondary)
+                Picker("Manifest source", selection: $source) {
+                    ForEach(sources, id: \.self) { name in
+                        Text(name == "Auto" ? "Auto (fallback)" : name).tag(name)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: source) { _, newValue in
+                    UserDefaults.standard.set(newValue, forKey: "madeira.luaing.source")
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                Text("Source").font(.caption).foregroundStyle(.secondary)
+                Text(source == "Auto" ? "Auto (fallback)" : source).font(.subheadline.weight(.medium))
+            }
+        }
+    }
+
+    private func loadSources() async {
+        loadingSources = true
+        let found = await store.sources(for: game.id)
+        var names = ["Auto"]
+        for name in found where !names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            names.append(name)
+        }
+        sources = names
+        if !names.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }) {
+            source = "Auto"
+        }
+        loadingSources = false
+    }
+}
+
+struct LuaingSettingsSheet: View {
+    @ObservedObject private var store = LuaingStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var hubcapKey = ""
+    @State private var luaCloudKey = ""
+    @State private var cloudBusy = false
+    @State private var cloudEnabled = false
+    @State private var cloudMessage = ""
+    @State private var cloudError = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Manifest sources") {
+                    SecureField("Hubcap API key", text: $hubcapKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Save Hubcap key") {
+                        store.saveHubcapKey(hubcapKey)
+                        cloudMessage = hubcapKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? "Hubcap key cleared." : "Hubcap key saved."
+                    }
+                    .disabled(hubcapKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Clear Hubcap key", role: .destructive) {
+                        store.saveHubcapKey("")
+                        hubcapKey = ""
+                        cloudMessage = "Hubcap key cleared."
+                    }
+                    Text("Auto tries a configured Hubcap key first, then Luie, Ryuu, TwentyTwo Cloud, Sushi and Skyflare. A picked source is tried first, with fallback.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("LuaCloud cloud saves") {
+                    Text(cloudEnabled ? "CloudRedirect enabled" : "CloudRedirect not enabled")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(cloudEnabled ? .green : .secondary)
+                    SecureField("LuaCloud key (lc_…)", text: $luaCloudKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Fetch key from LuaTools account") {
+                        Task { await fetchLuaCloudKey() }
+                    }
+                    .disabled(cloudBusy || !store.signedIn)
+                    Button(cloudBusy ? "Working…" : "Enable LuaCloud saves") {
+                        Task { await enableCloudSaves() }
+                    }
+                    .disabled(cloudBusy)
+                    if cloudEnabled {
+                        Button("Disable CloudRedirect", role: .destructive) {
+                            do {
+                                try store.disableCloudSaves()
+                                cloudEnabled = store.cloudRedirectEnabled()
+                                cloudMessage = store.updateStatus
+                            } catch {
+                                cloudError = error.localizedDescription
+                            }
+                        }
+                    }
+                    Text("Installs BetterSteamTools + cloud_redirect.dll into Wine Steam and points CloudRedirect at LuaCloud. Restart Steam after enabling or disabling.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !cloudMessage.isEmpty {
+                        Text(cloudMessage).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !cloudError.isEmpty {
+                        Text(cloudError).font(.caption).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Luaing Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+            .onAppear {
+                hubcapKey = store.hubcapKey()
+                luaCloudKey = store.luaCloudKey()
+                cloudEnabled = store.cloudRedirectEnabled()
+            }
+        }
+    }
+
+    private func fetchLuaCloudKey() async {
+        cloudBusy = true
+        cloudError = ""
+        defer { cloudBusy = false }
+        do {
+            luaCloudKey = try await store.fetchLuaCloudKey()
+            cloudMessage = "LuaCloud key saved."
+        } catch {
+            cloudError = error.localizedDescription
+        }
+    }
+
+    private func enableCloudSaves() async {
+        cloudBusy = true
+        cloudError = ""
+        defer { cloudBusy = false }
+        do {
+            var key = luaCloudKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty {
+                key = try await store.fetchLuaCloudKey()
+                luaCloudKey = key
+            }
+            try await store.enableCloudSaves(luaCloudKey: key)
+            cloudEnabled = store.cloudRedirectEnabled()
+            cloudMessage = store.updateStatus
+        } catch {
+            cloudError = error.localizedDescription
         }
     }
 }
