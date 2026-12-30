@@ -9,6 +9,7 @@ struct AutofixSettingsSection: View {
     @State private var endpoint = AutofixSettings.endpoint
     @State private var token = ""
     @State private var thread = AutofixSettings.threadID
+    @State private var catalogURL = AutofixSettings.catalogURL
     @State private var actionMessage = ""
     @State private var actionError = ""
     @State private var busy = false
@@ -21,6 +22,16 @@ struct AutofixSettingsSection: View {
 
     private var selectedEntry: LibraryEntry? {
         AutofixActions.selectedEntry()
+    }
+
+    private var catalogBinding: Binding<String> {
+        Binding(
+            get: { catalogURL },
+            set: { value in
+                catalogURL = value
+                AutofixSettings.catalogURL = value
+            }
+        )
     }
 
     private var selectedGameRunning: Bool {
@@ -107,6 +118,7 @@ struct AutofixSettingsSection: View {
         .onAppear {
             endpoint = AutofixSettings.endpoint
             thread = AutofixSettings.threadID
+            catalogURL = AutofixSettings.catalogURL
             center.refreshAppliedState()
             center.resumeIfEnabled()
             Task { _ = try? await center.refreshCatalog(force: false) }
@@ -202,10 +214,22 @@ struct AutofixSettingsSection: View {
         }
 
         Section {
+            TextField("Autofix catalog URL", text: catalogBinding)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .onSubmit {
+                    AutofixSettings.catalogURL = catalogURL
+                }
+            Text("Default: \(AutofixSettings.defaultCatalogURL)")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .lineLimit(2)
             Button {
                 Task {
                     busy = true
                     actionError = ""
+                    AutofixSettings.catalogURL = catalogURL
                     do {
                         let result = try await center.refreshCatalog(force: true)
                         actionMessage = "\(AutofixJSON.int(result["count"]) ?? 0) autofix(es) in catalog."
@@ -302,7 +326,7 @@ struct AutofixSettingsSection: View {
         } header: {
             Text("Autofixes")
         } footer: {
-            Text("Autofixes come from GitHub autofix/. Applying one backs up the original game exe/dll/config into drive_c/backups/<GameName>/ first. Remove autofix restores those originals. Apply autofix is disabled while the game is running.")
+            Text("Autofixes come from the catalog URL above (the autofix/index.json in your autofix repo). Applying one backs up the original game exe/dll/config into drive_c/backups/<GameName>/ first. Remove autofix restores those originals. Apply autofix is disabled while the game is running.")
         }
 
         if !center.activity.isEmpty {

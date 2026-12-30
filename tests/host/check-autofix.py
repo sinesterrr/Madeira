@@ -11,14 +11,25 @@ root = Path(__file__).resolve().parents[2]
 models = (root / 'app/Madeira/SwiftAutofix/AutofixModels.swift').read_text()
 actions = (root / 'app/Madeira/SwiftAutofix/AutofixActions.swift').read_text()
 bridge = (root / 'app/Madeira/SwiftAutofix/AutofixBridge.swift').read_text()
-readme = (root / 'autofix/README.md').read_text()
-agents = (root / 'autofix/AGENTS.md').read_text()
+# The catalog moved to sinesterrr/madeira-autofix; docs live there now, so only
+# check local copies when present.
+readme_path = root / 'autofix/README.md'
+agents_path = root / 'autofix/AGENTS.md'
+readme = readme_path.read_text() if readme_path.exists() else ''
+agents = agents_path.read_text() if agents_path.exists() else ''
+settings_view = (root / 'app/Madeira/SwiftAutofix/AutofixSettingsView.swift').read_text()
 
 failures = []
 
 def need(label, condition):
     if not condition:
         failures.append(label)
+
+# Catalog URL is user-editable in the Autofix settings section.
+need('settings has catalog URL input', 'TextField("Autofix catalog URL", text: catalogBinding)' in settings_view)
+need('catalog URL persists', 'AutofixSettings.catalogURL = value' in settings_view and 'AutofixSettings.catalogURL = catalogURL' in settings_view)
+need('default catalog points at madeira-autofix repo',
+     'sinesterrr/madeira-autofix/main/autofix/index.json' in models)
 
 # Manifest model + parser.
 need('AutofixFileSpec has create flag', 'let create: Bool' in models)
@@ -79,8 +90,10 @@ start_slice = bridge.split('func startWatching() async')[1].split('func sendBegi
 need('bridge startWatching does not send message',
      'func startWatching() async' in bridge and 'client.sendMessage' not in start_slice)
 
-# Docs for T3 / users.
+# Docs for T3 / users (when the catalog is checked out locally).
 for name, text in [('README', readme), ('AGENTS', agents)]:
+    if not text:
+        continue
     need(f'{name} documents create: true', '"create": true' in text)
     need(f'{name} documents created_files', 'created_files' in text)
     need(f'{name} documents create path safety', '0644' in text and 'symlink' in text)

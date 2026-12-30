@@ -20,7 +20,7 @@ enum AutofixSettings {
     static let catalogKey = "madeira.autofix.catalog"
 
     static let defaultEndpoint = "https://prod-7bf0dae20dc4e970.t3coderelay.com/mcp"
-    static let defaultCatalogURL = "https://raw.githubusercontent.com/sinesterrr/Madeira/main/autofix/index.json"
+    static let defaultCatalogURL = "https://raw.githubusercontent.com/sinesterrr/madeira-autofix/main/autofix/index.json"
 
     static var endpoint: String {
         get {
