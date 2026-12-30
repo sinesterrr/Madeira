@@ -144,7 +144,7 @@ enum LuaingClient {
         return model
     }
 
-    static func refresh(_ session current: LuaingSession) async throws -> LuaingSession {
+    static func refresh(_ current: LuaingSession) async throws -> LuaingSession {
         let refreshURL = URL(string: "\(supabaseBase)/auth/v1/token?grant_type=refresh_token")!
         let data = try await postJSON(refreshURL, body: ["refresh_token": current.refreshToken],
                                       headers: ["apikey": supabaseAnonKey], label: "LuaTools session refresh")
