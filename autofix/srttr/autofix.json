@@ -6,10 +6,12 @@
   "folder": "srttr",
   "steam_app_id": 978300,
   "exe": "SRTTR.exe",
-  "description": "Controller fix (config only): expose the iOS controller as a DirectInput joystick with env.MADEIRA_DINPUT_PAD = 1. The game loads xinput1_3.dll but reads controllers through DirectInput8; dinput-auto hid the iOS joystick because an XInput DLL was loaded, so the controller was ignored.",
+  "description": "Controller and resolution fix (config only): expose the iOS controller as a DirectInput joystick with env.MADEIRA_DINPUT_PAD = 1 (the game loads xinput1_3.dll but reads controllers through DirectInput8; dinput-auto hid the iOS joystick because an XInput DLL was loaded, so the controller was ignored), and make DXGI list the full Windows display mode table with env.DXMT_WSI_MODE_TABLE = 1 plus env.DXMT_WSI_MONITOR_IDENTITY = 1, so the game's video menu offers the real resolutions instead of only the synthetic 640x480/800x600/1280x720 set.",
   "files": [],
   "config": [
-    "env.MADEIRA_DINPUT_PAD = 1"
+    "env.MADEIRA_DINPUT_PAD = 1",
+    "env.DXMT_WSI_MODE_TABLE = 1",
+    "env.DXMT_WSI_MONITOR_IDENTITY = 1"
   ],
   "global_config": []
 }
