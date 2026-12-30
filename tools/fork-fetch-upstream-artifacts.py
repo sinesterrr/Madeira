@@ -19,7 +19,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = 'willfaust/Madeira'
 WORKFLOW = 'build.yml'
-RUNTIME = ['dock', 'windows', 'moltenvk', 'zink', 'mesa-d3d12', 'vulkan-pe', 'kosmickrisp']
+# dock is built locally by build-ipa.sh because the fork carries dock-patches
+RUNTIME = ['windows', 'moltenvk', 'zink', 'mesa-d3d12', 'vulkan-pe', 'kosmickrisp']
 
 
 def gh_json(*args):
@@ -77,8 +78,9 @@ def main():
         subprocess.run(['sh', '-c', 'cd "$1" && shasum -a 256 -c .madeira-cache.sha256 >/dev/null', 'sh', str(llvm)], check=True)
         import os
         env = dict(os.environ, MADEIRA_RUNTIME_SDK=sdk)
-        subprocess.run([sys.executable, str(ROOT / 'tools/build/runtime-components.py'), 'stage', 'all'],
-                       cwd=ROOT, env=env, check=True)
+        for name in RUNTIME:
+            subprocess.run([sys.executable, str(ROOT / 'tools/build/runtime-components.py'), 'stage', name],
+                           cwd=ROOT, env=env, check=True)
         return 0
     sys.exit(f'no upstream {WORKFLOW} run has the complete artifact set for SDK key {sdk}')
 
