@@ -506,12 +506,6 @@ final class LuaingLibrary {
     }
 }
 
-private extension Data {
-    var hexString: String {
-        map { String(format: "%02x", $0) }.joined()
-    }
-}
-
 /// Browsing and applying LuaTools fixes (Denuvo, online-fix and other tags).
 /// Manual only: Manifest installs into Wine Steam; Fix extracts into the game
 /// folder with backups and a revert record; Revert restores the originals.

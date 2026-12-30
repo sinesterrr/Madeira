@@ -223,7 +223,7 @@ struct LuaingGameCard: View {
                 .foregroundStyle(.primary)
             Text(added ? "In Library" : "App \(game.id)")
                 .font(.caption2)
-                .foregroundStyle(added ? Color.green : Color.tertiary)
+                .foregroundStyle(added ? Color.green : Color.secondary)
         }
     }
 }
