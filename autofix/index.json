@@ -21,7 +21,7 @@
       "files": [
         "display.ini"
       ],
-      "description": "Controller and resolution fix: expose the iOS controller as a DirectInput joystick with env.MADEIRA_DINPUT_PAD = 1 (the game loads xinput1_3.dll but reads controllers through DirectInput8; dinput-auto hid the iOS joystick because an XInput DLL was loaded, so the controller was ignored). Also replace display.ini with the Madeira display resolution 2120x976 and VerifyResolution = false so the game launches at Madeira's 2120x976 resolution instead of 800x600, and keep env.DXMT_WSI_MODE_TABLE = 1 plus env.DXMT_WSI_MONITOR_IDENTITY = 1 so the video menu sees the real Windows display mode table."
+      "description": "Controller and resolution fix: expose the iOS controller as a DirectInput joystick with env.MADEIRA_DINPUT_PAD = 1 (the game loads xinput1_3.dll but reads controllers through DirectInput8; dinput-auto hid the iOS joystick because an XInput DLL was loaded, so the controller was ignored). Also replace display.ini with the Madeira display resolution 2120x976 and VerifyResolution = false so the game launches at Madeira's 2120x976 resolution instead of 800x600, and keep env.DXMT_WSI_MODE_TABLE = 1 plus env.DXMT_WSI_MONITOR_IDENTITY = 1 so the video menu sees the real Windows display mode table. Also set env.MADEIRA_PAD_FACE_SWAP = 0 because the GameSir X5 Lite reports as a Switch Pro Controller but is in Xbox layout, so Madeira's nintendo-position swap flipped A/B and X/Y."
     }
   ]
 }
