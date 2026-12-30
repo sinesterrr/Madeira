@@ -355,7 +355,7 @@ enum LuaingClient {
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty, !line.hasPrefix("#"), let eq = line.firstIndex(of: "=") else { continue }
-            let key = line[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
+            let key = String(line[..<eq]).trimmingCharacters(in: .whitespaces).lowercased()
             let value = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
             if key == "version" { version = value }

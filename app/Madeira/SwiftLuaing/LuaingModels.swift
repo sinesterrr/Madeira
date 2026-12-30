@@ -140,7 +140,7 @@ struct LuaingLuaFile {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
             if line.hasPrefix("--") {
-                var comment = line.drop(while: { $0 == "-" }).trimmingCharacters(in: .whitespaces).lowercased()
+                var comment = String(line.drop(while: { $0 == "-" })).trimmingCharacters(in: .whitespaces).lowercased()
                 if comment.hasPrefix("dlc") || comment.contains("dlc's") || comment.contains("dlc (") {
                     inDLC = true
                 }
