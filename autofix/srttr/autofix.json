@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "saints-row-the-third-remastered-dinput",
+  "title": "Saints Row: The Third Remastered",
+  "game": "Saints Row",
+  "folder": "srttr",
+  "steam_app_id": 978300,
+  "exe": "SRTTR.exe",
+  "description": "Controller fix (config only): expose the iOS controller as a DirectInput joystick with env.MADEIRA_DINPUT_PAD = 1. The game loads xinput1_3.dll but reads controllers through DirectInput8; dinput-auto hid the iOS joystick because an XInput DLL was loaded, so the controller was ignored.",
+  "files": [],
+  "config": [
+    "env.MADEIRA_DINPUT_PAD = 1"
+  ],
+  "global_config": []
+}
