@@ -854,11 +854,54 @@ enum LuaingClient {
         0xB0, 0x01, 0x90, 0x90, 0x90, 0x48, 0x8B, 0x8C, 0x24, 0x30, 0x01, 0x00, 0x00
     ])
 
+    /// OpenSteamTool's SteamStub AppTicket forge reads the active account's cached
+    /// `userdata/<accountId>/config/localconfig.vdf` apptickets. Its GetActiveUser()
+    /// refuses to return the account id unless Dock also wrote the real Steam value
+    /// `ActiveProcess\Universe`; Dock only writes ActiveUser. Replace the Universe
+    /// rejection path with: store ActiveUser, set Universe = "Public" in the caller's
+    /// std::wstring (SSO layout), return Status::Ok, and jump to GetActiveUser's
+    /// security-check epilogue. This lets OpenSteamTool forge a SteamStub ticket from
+    /// the local cached ticket without patching the game executable. Exact bytes are
+    /// BetterSteamTools v1.1.1; keep version-checked.
+    private static let openSteamToolUniverseTest = Data([
+        0x85, 0xC0, 0x74, 0x1D, 0x83, 0xE8, 0x02, 0x74, 0x9F, 0x83, 0xE8, 0x01,
+        0x74, 0x9A, 0x3D, 0x8D, 0x04, 0x00, 0x00, 0x74, 0x93, 0xBB, 0x03, 0x00,
+        0x00, 0x00, 0x8B, 0xC3, 0xE9, 0x7A, 0x01, 0x00, 0x00, 0x8B, 0x45, 0xD0,
+        0x83, 0xF8, 0x02, 0x0F, 0x82, 0x69, 0x01, 0x00, 0x00, 0x8B, 0xD0, 0x48,
+        0xD1, 0xEA, 0x45, 0x33, 0xC0, 0x48, 0x8D
+    ])
+    /// Earlier temporary test build of this patch (returned an empty Universe
+    /// string); upgrade it in place to the Public-Universe version.
+    private static let openSteamToolUniverseLegacyTest = Data([
+        0x8B, 0x45, 0xD4, 0x89, 0x06, 0x33, 0xC0, 0xE9, 0x8F, 0x01, 0x00, 0x00,
+        0x74, 0x9A, 0x3D, 0x8D, 0x04, 0x00, 0x00, 0x74, 0x93, 0xBB, 0x03, 0x00,
+        0x00, 0x00, 0x8B, 0xC3, 0xE9, 0x7A, 0x01, 0x00, 0x00, 0x8B, 0x45, 0xD0,
+        0x83, 0xF8, 0x02, 0x0F, 0x82, 0x69, 0x01, 0x00, 0x00, 0x8B, 0xD0, 0x48,
+        0xD1, 0xEA, 0x45, 0x33, 0xC0, 0x48, 0x8D
+    ])
+    private static let openSteamToolUniversePatched = Data([
+        0x8B, 0x45, 0xD4, 0x89, 0x06, 0xC7, 0x03, 0x50, 0x00, 0x75, 0x00, 0xC7,
+        0x43, 0x04, 0x62, 0x00, 0x6C, 0x00, 0xC7, 0x43, 0x08, 0x69, 0x00, 0x63,
+        0x00, 0xC7, 0x43, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x48, 0xC7, 0x43, 0x10,
+        0x06, 0x00, 0x00, 0x00, 0x48, 0xC7, 0x43, 0x18, 0x07, 0x00, 0x00, 0x00,
+        0x33, 0xC0, 0xE9, 0x64, 0x01, 0x00, 0x00
+    ])
+
     private static func patchedOpenSteamTool(_ data: Data) -> Data? {
-        if data.range(of: openSteamToolHostPatched) != nil { return data }
-        guard let range = data.range(of: openSteamToolHostTest) else { return nil }
         var patched = data
-        patched.replaceSubrange(range, with: openSteamToolHostPatched)
+        if patched.range(of: openSteamToolHostPatched) == nil {
+            guard let range = patched.range(of: openSteamToolHostTest) else { return nil }
+            patched.replaceSubrange(range, with: openSteamToolHostPatched)
+        }
+        if patched.range(of: openSteamToolUniversePatched) == nil {
+            if let range = patched.range(of: openSteamToolUniverseLegacyTest) {
+                patched.replaceSubrange(range, with: openSteamToolUniversePatched)
+            } else if let range = patched.range(of: openSteamToolUniverseTest) {
+                patched.replaceSubrange(range, with: openSteamToolUniversePatched)
+            } else {
+                return nil
+            }
+        }
         return patched
     }
 
@@ -868,14 +911,14 @@ enum LuaingClient {
         guard let root = root ?? (try? requireSteamRoot()) else { return false }
         let url = root.appendingPathComponent("OpenSteamTool.dll")
         guard let data = try? Data(contentsOf: url) else { return false }
-        if data.range(of: openSteamToolHostPatched) != nil { return true }
         guard let patched = patchedOpenSteamTool(data) else {
-            SteamLog.event("[luaing] OpenSteamTool.dll has an unknown process gate; not patched for Dock")
+            SteamLog.event("[luaing] OpenSteamTool.dll has an unknown process gate or ticket check; not patched for Dock")
             return false
         }
+        if patched == data { return true }
         do {
             try patched.write(to: url, options: .atomic)
-            SteamLog.event("[luaing] OpenSteamTool.dll patched to initialise in Madeira Dock")
+            SteamLog.event("[luaing] OpenSteamTool.dll patched to initialise in Madeira Dock and forge SteamStub tickets")
             return true
         } catch {
             SteamLog.event("[luaing] OpenSteamTool.dll patch failed: \(error.localizedDescription)")
@@ -890,12 +933,62 @@ enum LuaingClient {
         return build.id == SteamRuntimeFiles.september.id || build.id == SteamRuntimeFiles.november.id
     }
 
+    /// Valve ships these loose Steam-root DLLs in bins_codecs_win64 and
+    /// bins_misc_win64. OpenSteamTool loads steamui.dll/video64.dll inside Dock,
+    /// and their imports fail without them.
+    private static let steamUICodecFiles = [
+        "libavcodec-62.dll", "libavutil-60.dll", "libpyrowave-shared-1.dll",
+        "libavfilter-11.dll", "libavformat-62.dll", "libswresample-6.dll",
+        "libswscale-9.dll", "libusb-1.0.dll"
+    ]
+
+    static func steamUICodecsInstalled() -> Bool {
+        guard let root = try? requireSteamRoot() else { return false }
+        let fm = FileManager.default
+        return steamUICodecFiles.allSatisfy { fm.fileExists(atPath: root.appendingPathComponent($0).path) }
+    }
+
+    private static func installSteamCodecPackages(root: URL, progress: @escaping (String) -> Void) async throws {
+        let installed = SteamRuntimeFiles.installedBuild(drive: LibraryModel.drive)
+        let installedWithCodecs = installed.flatMap { build in
+            build.packages.contains { $0.file.hasPrefix("bins_codecs_win64.zip.") } ? build : nil
+        }
+        let build = installedWithCodecs ?? SteamRuntimeFiles.selected
+        let packages = build.packages.filter {
+            $0.file.hasPrefix("bins_codecs_win64.zip.") || $0.file.hasPrefix("bins_misc_win64.zip.")
+        }
+        guard packages.count == 2 else {
+            throw LuaingError.message("This Steam client build has no Steam UI library packages.")
+        }
+        let fm = FileManager.default
+        for (index, package) in packages.enumerated() {
+            progress("Downloading Steam UI libraries (\(index + 1) of \(packages.count))…")
+            let url = URL(string: SteamRuntimeFiles.origin + package.file)!
+            let data = try await get(url, label: "Steam UI library \(package.file)", timeout: 120, accept: "*/*")
+            guard data.count == package.bytes, sha256Hex(data) == package.sha256 else {
+                throw LuaingError.message("A Steam UI library package failed its checksum.")
+            }
+            var written = 0
+            try SteamRuntimeFiles.unpack(data) { name, bytes in
+                let target = root.appendingPathComponent(name)
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if let existing = try? Data(contentsOf: target), existing == bytes { return }
+                try bytes.write(to: target, options: .atomic)
+                written += 1
+            }
+            SteamLog.event("[luaing] Steam UI libraries: \(package.file) wrote \(written) file(s)")
+        }
+    }
+
     static func ensureBetterSteamTools(progress: @escaping (String) -> Void = { _ in }) async throws {
         if steamUnlockerInstalled() {
             let root = try requireSteamRoot()
             _ = patchOpenSteamToolForDock(root: root)
             try ensureOpenSteamToolConfig(root: root)
             ensureWineOverride()
+            if !steamUICodecsInstalled() {
+                try await installSteamCodecPackages(root: root, progress: progress)
+            }
             return
         }
         try await installBetterSteamTools(progress: progress)
@@ -944,6 +1037,9 @@ enum LuaingClient {
         }
         try ensureOpenSteamToolConfig(root: root)
         ensureWineOverride()
+        if !steamUICodecsInstalled() {
+            try await installSteamCodecPackages(root: root, progress: progress)
+        }
         SteamLog.event("[luaing] BetterSteamTools \(manifest.version) installed")
         progress("BetterSteamTools \(manifest.version) installed.")
     }

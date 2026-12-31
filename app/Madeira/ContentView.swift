@@ -3368,7 +3368,7 @@ struct ContentView: View {
                 }
                 return
             }
-            if !LuaingClient.steamUnlockerInstalled() {
+            if !LuaingClient.steamUnlockerInstalled() || !LuaingClient.steamUICodecsInstalled() {
                 guard !luaingUnlockerInstalling else { return }
                 luaingUnlockerInstalling = true
                 LogStore.shared.log("[luaing] installing BetterSteamTools before Dock launch app=\(appID)")

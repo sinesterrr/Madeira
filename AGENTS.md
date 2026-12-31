@@ -239,8 +239,17 @@ not download the game from the Luaing tab itself.
   hooks are ready before Dock starts the session; patch stack still applies on the
   pinned `.madeira-patches` submodule via the updated `apply.sh`),
   and `project.pbxproj` registration of the four Swift files.
-  `LuaingClient.patchOpenSteamToolForDock()` binary-patches BetterSteamTools v1.1.1's
-  `IsSteamHost()` process-name test so its DllMain starts inside `dockhost.exe`.
+  `LuaingClient.patchOpenSteamToolForDock()` binary-patches BetterSteamTools v1.1.1 in
+  two places: `IsSteamHost()` so its DllMain starts inside `dockhost.exe`, and
+  `GetActiveUser()` so it returns the active account with `Universe = "Public"` even
+  though Dock only publishes `ActiveProcess\ActiveUser`. That lets OpenSteamTool's
+  existing SteamStub AppTicket forge read cached `userdata/<id>/config/localconfig.vdf`
+  apptickets; previously it failed with SteamStub exit code 54. A legacy temporary test
+  patch layout is upgraded in place. `SteamRuntimeFiles` September and November package
+  lists also include Valve's `bins_codecs_win64` and `bins_misc_win64` packages (the
+  loose `libavcodec-62`/`libavutil-60`/`libpyrowave-shared-1`/`libusb-1.0` DLLs that
+  `steamui.dll`/`video64.dll` import); `LuaingClient.steamUICodecsInstalled()` and
+  `installSteamCodecPackages()` repair an existing prefix if those are missing.
   The fork-only `tests/host/check-luaing.py` static check asserts the expected endpoints,
   library registration and minimal hooks.
 

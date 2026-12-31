@@ -48,6 +48,9 @@ enum SteamRuntimeFiles {
     /// SteamUtils011 is missing); the two newer builds have those interfaces. The September and November pins are Valve's
     /// win64 packages (manifest versions 1788400362 and 1794536281): bins_win64 carries steamclient.dll and
     /// steamclient64.dll, steam_win64_steamrow carries steam.exe. Pins come from BCD 0.1.1023 (see the file header).
+    /// bins_codecs_win64 and bins_misc_win64 carry the loose Steam-root DLLs (libavcodec-62, libavutil-60,
+    /// libpyrowave-shared-1, libusb-1.0, ...) that steamui.dll and video64.dll import; Luaing's BetterSteamTools
+    /// loads steamui.dll inside Dock and cannot initialise without them.
     /// tests/host/check-dock-components.py keeps every build's client hash equal to a Dock layout.
     struct Build: Sendable, Equatable {
         let id: Int
@@ -68,6 +71,10 @@ enum SteamRuntimeFiles {
         packages: [
         Package(file: "bins_win64.zip.36f5d9202e79ab2aa3e3c5902e84bbd799d31fc0", bytes: 63_700_191,
                 sha256: "93f5b6bea0267fd85dc8cc823fdab5c5fb55d7f3a1deab0598acefef0e133bce"),
+        Package(file: "bins_codecs_win64.zip.9edc714e8a6f8c2881ac0cfdc2af382070e42c2e", bytes: 12_705_333,
+                sha256: "5a32e6966666f6246acd2c92b98f1eee52e717d9085fe901c8825df77da48ffb"),
+        Package(file: "bins_misc_win64.zip.6c9d390b1f4fff2afdad5b713e420894b8825e2c", bytes: 16_927_240,
+                sha256: "0e3988c829bd00287d60ee5346bc4185f29ef709b02bde72c40eff843858fcac"),
         Package(file: "steam_win64_steamrow.zip.6f024698857e81681cf673422a8c1a4d06e2be7f", bytes: 2_668_385,
                 sha256: "5dbc39918056cc8b7815daaa181eb3fa19a264b25dab33f3d1ad631b79ee3bb8")
         ], clientSHA256: "caba4826aa3501039d095aee1843a6bfb270fb43a3ab4455b2d6733223579fee")
@@ -76,6 +83,10 @@ enum SteamRuntimeFiles {
         packages: [
         Package(file: "bins_win64.zip.119a215939f1426cff28bdf03a5c55fcd865720c", bytes: 64_658_652,
                 sha256: "5c9337cc6712adc696db81d483cc63663559bcf8604539f6b745883f505526d6"),
+        Package(file: "bins_codecs_win64.zip.8216c755efbb8503887f2fff15f958cf4b05157d", bytes: 13_244_990,
+                sha256: "532799cfdfba17fc60a19b86e5d1ded28b9bef01bf9c50bb21f9fac73caa8204"),
+        Package(file: "bins_misc_win64.zip.4c1d0b49bd099b4f2cc0830903cdc78f9a5ecb9f", bytes: 16_947_706,
+                sha256: "5f19b284da85622418e4bfc1a5cc8e76684633b1f12ec06c7a8c82676edbf7b6"),
         Package(file: "steam_win64_steamrow.zip.42bca491d43dcfea62720044b1b8abdbb185b3fc", bytes: 2_696_423,
                 sha256: "3f23dea515f9ef1470fd69283603f6852a823598de0b11f743f97592e27bf49f")
         ], clientSHA256: "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b")

@@ -18,8 +18,8 @@ source = root / 'app/Madeira/SteamRuntime.swift'
 text = source.read_text()
 assert 'static let origin = "https://client-update.akamai.steamstatic.com/"' in text
 pins = re.findall(r'Package\(file: "([^"]+)", bytes: ([0-9_]+),\s*sha256: "([0-9a-f]+)"\)', text)
-# (dock-client-choice) January's three packages, then two each for the September and November builds.
-assert len(pins) == 7 and len(set(pins)) == 7 and all(len(s) == 64 and int(b.replace('_', '')) > 0 and '/' not in f for f, b, s in pins), pins
+# (dock-client-choice) January's three packages, then four each for the September and November builds.
+assert len(pins) == 11 and len(set(pins)) == 11 and all(len(s) == 64 and int(b.replace('_', '')) > 0 and '/' not in f for f, b, s in pins), pins
 client = re.search(r'static let clientSHA256 = "([0-9a-f]{64})"', text).group(1)
 layouts = root / 'madeira-dock/src/client_layout.c'
 if layouts.exists():
@@ -37,7 +37,7 @@ if layouts.exists():
 else:
     print('SKIP: madeira-dock not checked out; client pin cross-check not run')
 assert 'url?.host == "client-update.akamai.steamstatic.com"' in text and 'url?.scheme == "https"' in text
-print('PASS: seven pinned packages from one HTTPS Valve host; redirects stay on it')
+print('PASS: eleven pinned packages from one HTTPS Valve host; redirects stay on it')
 with tempfile.TemporaryDirectory(prefix='madeira-runtime-') as tmp:
     tmp = Path(tmp)
     (tmp/'module.modulemap').write_text('module zlib [system] { header "/usr/include/zlib.h" export * link "z" }')
