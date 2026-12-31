@@ -647,6 +647,8 @@ enum LuaingClient {
         let bstFiles = ["dwmapi.dll", "xinput1_4.dll", "OpenSteamTool.dll"]
         if !bstFiles.allSatisfy({ fm.fileExists(atPath: root.appendingPathComponent($0).path) }) {
             try await installBetterSteamTools(progress: progress)
+        } else {
+            _ = patchOpenSteamToolForDock(root: root)
         }
         progress("Checking CloudRedirect release…")
         let releaseURL = URL(string: "https://api.github.com/repos/madoiscool/CloudRedirect/releases/latest")!
@@ -841,9 +843,58 @@ enum LuaingClient {
         return override.contains("dwmapi=") && override.contains("xinput1_4=")
     }
 
+    /// OpenSteamTool's DllMain only starts its worker when the process executable is named
+    /// steam.exe. Madeira Dock runs dockhost.exe, so patch its IsSteamHost() result to true
+    /// in the downloaded DLL. The 13-byte sequence is the machine code in BetterSteamTools
+    /// v1.1.1 around the _stricmp(name, "steam.exe") result; keep the gate version-checked.
+    private static let openSteamToolHostTest = Data([
+        0x85, 0xC0, 0x0F, 0x94, 0xC0, 0x48, 0x8B, 0x8C, 0x24, 0x30, 0x01, 0x00, 0x00
+    ])
+    private static let openSteamToolHostPatched = Data([
+        0xB0, 0x01, 0x90, 0x90, 0x90, 0x48, 0x8B, 0x8C, 0x24, 0x30, 0x01, 0x00, 0x00
+    ])
+
+    private static func patchedOpenSteamTool(_ data: Data) -> Data? {
+        if data.range(of: openSteamToolHostPatched) != nil { return data }
+        guard let range = data.range(of: openSteamToolHostTest) else { return nil }
+        var patched = data
+        patched.replaceSubrange(range, with: openSteamToolHostPatched)
+        return patched
+    }
+
+    @discardableResult
+    static func patchOpenSteamToolForDock(root: URL? = nil) -> Bool {
+        let fm = FileManager.default
+        guard let root = root ?? (try? requireSteamRoot()) else { return false }
+        let url = root.appendingPathComponent("OpenSteamTool.dll")
+        guard let data = try? Data(contentsOf: url) else { return false }
+        if data.range(of: openSteamToolHostPatched) != nil { return true }
+        guard let patched = patchedOpenSteamTool(data) else {
+            SteamLog.event("[luaing] OpenSteamTool.dll has an unknown process gate; not patched for Dock")
+            return false
+        }
+        do {
+            try patched.write(to: url, options: .atomic)
+            SteamLog.event("[luaing] OpenSteamTool.dll patched to initialise in Madeira Dock")
+            return true
+        } catch {
+            SteamLog.event("[luaing] OpenSteamTool.dll patch failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// BetterSteamTools publishes function signatures per Steam client build. The pinned
+    /// September and November 2026 clients have them; the January 2026 default does not.
+    static var unlockerClientSupported: Bool {
+        guard let build = SteamRuntimeFiles.installedBuild(drive: LibraryModel.drive) else { return false }
+        return build.id == SteamRuntimeFiles.september.id || build.id == SteamRuntimeFiles.november.id
+    }
+
     static func ensureBetterSteamTools(progress: @escaping (String) -> Void = { _ in }) async throws {
         if steamUnlockerInstalled() {
-            try ensureOpenSteamToolConfig(root: requireSteamRoot())
+            let root = try requireSteamRoot()
+            _ = patchOpenSteamToolForDock(root: root)
+            try ensureOpenSteamToolConfig(root: root)
             ensureWineOverride()
             return
         }
@@ -878,9 +929,15 @@ enum LuaingClient {
             guard let source = findFile(named: name, under: extracted) else {
                 throw LuaingError.badResponse("BetterSteamTools zip is missing \(name).")
             }
-            let bytes = try Data(contentsOf: source)
-            if name == "OpenSteamTool.dll", sha256Hex(bytes) != manifest.sha256 {
-                throw LuaingError.badResponse("BetterSteamTools OpenSteamTool.dll failed its checksum.")
+            var bytes = try Data(contentsOf: source)
+            if name == "OpenSteamTool.dll" {
+                guard sha256Hex(bytes) == manifest.sha256 else {
+                    throw LuaingError.badResponse("BetterSteamTools OpenSteamTool.dll failed its checksum.")
+                }
+                guard let patched = patchedOpenSteamTool(bytes) else {
+                    throw LuaingError.badResponse("This BetterSteamTools version cannot load inside Madeira Dock. Update Madeira Luaing.")
+                }
+                bytes = patched
             }
             let dest = root.appendingPathComponent(name)
             try bytes.write(to: dest, options: .atomic)

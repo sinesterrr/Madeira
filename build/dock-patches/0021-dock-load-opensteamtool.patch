@@ -1,6 +1,16 @@
+diff --git a/src/main.c b/src/main.c
+index 8e1aff5..5d4cab1 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -342,6 +342,27 @@
+@@ -15,6 +15,7 @@
+ #include <stdio.h>
+ #include <stddef.h>
+ #include <wchar.h>
++#include <string.h>
+ #include "probe.h"
+ #include "session.h"
+ #include "scm.h"
+@@ -342,6 +343,60 @@ int main(int argc, char **argv)
          event("client-working-directory-error", (int32_t)GetLastError());
          goto done;
      }
@@ -10,18 +20,51 @@
 +     * itself (Lua licence unlocks, CloudRedirect hooks) and the client module
 +     * stays shared for this process. A missing or failing DLL is ignored so
 +     * ordinary Dock launches are unchanged.
++     * Its initialization runs on a worker thread (pattern files may be read
++     * from cache or downloaded on first run), so wait for its main.log
++     * completion line before Dock starts the client session. Waiting is
++     * bounded: a broken or unsupported OpenSteamTool never hangs Dock.
 +     */
 +    {
 +        wchar_t tool_path[PATH_CAP];
++        wchar_t log_path[PATH_CAP];
 +        size_t dir_length = wcslen(directory);
-+        if (dir_length + 32 < PATH_CAP) {
++        if (dir_length + 64 < PATH_CAP) {
 +            wcscpy(tool_path, directory);
 +            wcscat(tool_path, L"\\OpenSteamTool.dll");
++            wcscpy(log_path, directory);
++            wcscat(log_path, L"\\opensteamtool\\main.log");
 +            if (GetFileAttributesW(tool_path) != INVALID_FILE_ATTRIBUTES) {
++                DeleteFileW(log_path);
 +                HMODULE tool = LoadLibraryExW(tool_path, NULL,
 +                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 +                event("opensteamtool-loaded", tool != NULL);
-+                if (tool) Sleep(1500);
++                if (tool) {
++                    int ready = 0;
++                    DWORD waited = 0;
++                    while (waited < 20000) {
++                        FILE *log = _wfopen(log_path, L"rb");
++                        if (log) {
++                            char tail[16384];
++                            long length;
++                            fseek(log, 0, SEEK_END);
++                            length = ftell(log);
++                            if (length > (long)sizeof(tail) - 1) fseek(log, length - (long)sizeof(tail) + 1, SEEK_SET);
++                            else fseek(log, 0, SEEK_SET);
++                            size_t count = fread(tail, 1, sizeof(tail) - 1, log);
++                            fclose(log);
++                            tail[count] = 0;
++                            if (strstr(tail, "OpenSteamTool init complete")) { ready = 1; break; }
++                            if (strstr(tail, "InitializeSteamComponents failed") ||
++                                strstr(tail, "Load failed for steamui.dll") ||
++                                strstr(tail, "Load steamclient64.dll failed")) { ready = -1; break; }
++                        }
++                        Sleep(100);
++                        waited += 100;
++                    }
++                    event("opensteamtool-ready", ready);
++                    if (ready > 0) Sleep(150);
++                }
 +            }
 +        }
 +    }

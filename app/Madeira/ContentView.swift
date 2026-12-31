@@ -3339,6 +3339,35 @@ struct ContentView: View {
                 }
                 return
             }
+            _ = LuaingClient.patchOpenSteamToolForDock()
+            let luaingHasSteamClient = SteamRuntimeFiles.installedBuild(drive: MadeiraDock.drive) != nil
+                || FileManager.default.fileExists(atPath: MadeiraDock.clientRoot.appendingPathComponent("steamclient64.dll").path)
+            if !LuaingClient.unlockerClientSupported, luaingHasSteamClient {
+                guard SteamRuntimeFiles.choiceEnabled else {
+                    library.error = "Luaing needs the September or November 2026 Steam client. Enable Steam client choice in Madeira Dock settings."
+                    return
+                }
+                guard !luaingUnlockerInstalling else { return }
+                luaingUnlockerInstalling = true
+                LogStore.shared.log("[luaing] switching Steam client to November 2026 so BetterSteamTools can hook it app=\(appID)")
+                Task { @MainActor in
+                    let previous = UserDefaults.standard.object(forKey: SteamRuntimeFiles.buildKey)
+                    UserDefaults.standard.set(SteamRuntimeFiles.november.id, forKey: SteamRuntimeFiles.buildKey)
+                    do {
+                        try await SteamRuntimeInstaller.shared.reseed(prefix: MadeiraDock.prefix, switching: true) { text in
+                            await MainActor.run { LogStore.shared.log("[luaing] Steam client: \(text)") }
+                        }
+                        luaingUnlockerInstalling = false
+                        launchLibraryEntry(asStored(entry), again: true)
+                    } catch {
+                        if let previous { UserDefaults.standard.set(previous, forKey: SteamRuntimeFiles.buildKey) }
+                        else { UserDefaults.standard.removeObject(forKey: SteamRuntimeFiles.buildKey) }
+                        luaingUnlockerInstalling = false
+                        library.error = "Luaing Steam client setup failed: \(error.localizedDescription)"
+                    }
+                }
+                return
+            }
             if !LuaingClient.steamUnlockerInstalled() {
                 guard !luaingUnlockerInstalling else { return }
                 luaingUnlockerInstalling = true
