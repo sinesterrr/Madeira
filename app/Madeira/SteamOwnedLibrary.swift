@@ -1048,7 +1048,7 @@ final class SteamOwnedLibrary: ObservableObject {
         noteCloudOff()
         guard !cloudAudited, !inSession, Self.cloudEnabled else { return }
         cloudAudited = true
-        let games = SteamGamesModel.shared.games.filter(\.installed).prefix(40)
+        let games = SteamGamesModel.shared.games.filter { $0.installed && LuaingLibrary.shared.game(appID: UInt32($0.id)) == nil }.prefix(40)
         SteamLog.event("[steam-cloud] sync games=\(games.count) automatic=\(Self.cloudAutomatic ? 1 : 0)")
         for game in games {
             guard !inSession else { break }

@@ -218,6 +218,11 @@ not download the game from the Luaing tab itself.
   `appProperties`, and `SteamOwnedLibrary` routes that game's listing/download/upload
   through it using the same comparison, conflict, and backup flow. The section is headed
   **Google Drive cloud saves** and asks to connect Drive if it is not connected.
+  Drive files are flat in the `Madeira Cloud Saves` folder with account/app/path
+  in `appProperties`; the root folder id is cached in Application Support and file ids
+  in memory, startup auto-sync skips Luaing games (they sync on page open / before Play),
+  and 403/429 quota answers back off and show a retry hint, keeping the shared OAuth
+  project's per-minute query quota low.
 - Updates: `SteamOwnedLibrary.refreshLibrary` calls `LuaingStore.refreshAddedGames()`
   automatically (throttled once per game per 24h because LuaTools caps the standard
   manifest endpoint); manual **Check for updates** forces it. For an installed Luaing

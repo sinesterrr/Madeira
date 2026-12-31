@@ -2,10 +2,12 @@
 // Fork-only: Google Drive sync for Steam Cloud saves of Luaing-added games.
 // Valve refuses Cloud uploads for apps the signed-in account does not own
 // ("Steam did not accept a save file"), so Luaing games use the Google Drive
-// sign-in already stored by the Luaing tab. Files live in one Drive folder
-// tree (Madeira Cloud Saves/<accountId>/<appId>) and keep the Steam Cloud
-// path + SHA-1 in Drive appProperties, so the existing save comparison,
-// conflict choice and backups in SteamOwnedLibrary apply unchanged.
+// sign-in already stored by the Luaing tab. Files live in one visible Drive
+// folder (Madeira Cloud Saves) and keep the Steam Cloud path + SHA-1 in Drive
+// appProperties, so the existing save comparison, conflict choice and backups
+// in SteamOwnedLibrary apply unchanged. The folder id and file ids are cached
+// to keep Drive API calls to one listing per sync and avoid the shared OAuth
+// project's per-minute query quota.
 
 import Foundation
 import CryptoKit
@@ -14,6 +16,9 @@ actor LuaingGoogleDriveCloud {
     static let shared = LuaingGoogleDriveCloud()
 
     private var cachedToken: (token: String, expiresAt: Int)?
+    private var rootFolderID: String?
+    private var rootFolderTokenHash: String?
+    private var fileIDs: [String: String] = [:]
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -38,6 +43,13 @@ actor LuaingGoogleDriveCloud {
         return String(data: data, encoding: .utf8).map { String($0.prefix(160)) } ?? ""
     }
 
+    private func isRateLimited(_ data: Data) -> Bool {
+        let text = String(data: data, encoding: .utf8)?.lowercased() ?? ""
+        return text.contains("quota exceeded") || text.contains("ratelimitexceeded")
+            || text.contains("userratelimitexceeded") || text.contains("rate limit exceeded")
+            || text.contains("too many requests")
+    }
+
     private func jsonObject(_ data: Data) throws -> [String: Any] {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LuaingError.badResponse("Google Drive returned an invalid answer.")
@@ -51,15 +63,47 @@ actor LuaingGoogleDriveCloud {
             .appendingPathComponent("google_tokens.json")
     }
 
-    private func refreshAccessToken() async throws -> String {
-        var refresh = LuaingKeychain.load(.googleDrive)
-        let file = tokenFileURL()
-        if let data = try? Data(contentsOf: file),
+    private func cacheFileURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("Madeira", isDirectory: true)
+            .appendingPathComponent("luaing", isDirectory: true)
+            .appendingPathComponent("google-drive.json")
+    }
+
+    private func refreshTokenValue() -> String? {
+        if let data = try? Data(contentsOf: tokenFileURL()),
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let stored = object["refresh_token"] as? String, !stored.isEmpty {
-            refresh = stored
+            return stored
         }
-        guard let refreshToken = refresh, !refreshToken.isEmpty else {
+        return LuaingKeychain.load(.googleDrive)
+    }
+
+    private func tokenHash() -> String {
+        let digest = SHA256.hash(data: Data((refreshTokenValue() ?? "").utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func loadCachedRootFolder(hash: String) -> String? {
+        guard let data = try? Data(contentsOf: cacheFileURL()),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let savedHash = object["tokenHash"] as? String, savedHash == hash,
+              let folder = object["rootFolderID"] as? String, !folder.isEmpty else { return nil }
+        return folder
+    }
+
+    private func saveCachedRootFolder(_ folder: String, hash: String) {
+        let file = cacheFileURL()
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let object: [String: Any] = ["tokenHash": hash, "rootFolderID": folder]
+        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: file, options: .atomic)
+        }
+    }
+
+    private func refreshAccessToken() async throws -> String {
+        guard let refreshToken = refreshTokenValue(), !refreshToken.isEmpty else {
             throw LuaingError.message("Google Drive is not connected. Open Luaing → Settings and connect Google Drive.")
         }
         var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
@@ -90,6 +134,7 @@ actor LuaingGoogleDriveCloud {
         let expires = Int((object["expires_in"] as? Double) ?? (object["expires_in"] as? Int).map(Double.init) ?? 3600)
         let expiresAt = Int(Date().timeIntervalSince1970) + max(60, expires)
         cachedToken = (access, expiresAt)
+        let file = tokenFileURL()
         var saved: [String: Any] = [
             "access_token": access,
             "refresh_token": refreshToken,
@@ -131,7 +176,9 @@ actor LuaingGoogleDriveCloud {
 
     private func send(_ url: URL, method: String = "GET", body: Data? = nil, contentType: String? = nil) async throws -> Data {
         var token = try await accessToken()
-        for attempt in 0..<2 {
+        var authRetried = false
+        var rateRetries = 0
+        while true {
             var request = URLRequest(url: url)
             request.httpMethod = method
             request.timeoutInterval = 90
@@ -143,39 +190,58 @@ actor LuaingGoogleDriveCloud {
             guard let http = response as? HTTPURLResponse else {
                 throw LuaingError.badResponse("Google Drive did not answer.")
             }
-            if http.statusCode == 401, attempt == 0 {
+            if http.statusCode == 401, !authRetried {
+                authRetried = true
                 cachedToken = nil
                 token = try await accessToken(force: true)
                 continue
             }
+            let detail = errorText(data)
+            if (http.statusCode == 403 || http.statusCode == 429), isRateLimited(data), rateRetries < 2 {
+                let delay = rateRetries == 0 ? 4 : 10
+                rateRetries += 1
+                try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+                continue
+            }
             guard (200..<300).contains(http.statusCode) else {
-                let detail = errorText(data)
+                if (http.statusCode == 403 || http.statusCode == 429), isRateLimited(data) {
+                    throw LuaingError.message("Google Drive is busy (quota exceeded). Wait a minute and tap Try Again.")
+                }
                 throw LuaingError.message("Google Drive request failed (HTTP \(http.statusCode))\(detail.isEmpty ? "" : ": \(detail)")")
             }
             return data
         }
-        throw LuaingError.message("Google Drive sign-in expired. Open Luaing → Settings and connect Google Drive again.")
     }
 
     private func queryEscape(_ text: String) -> String {
         text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
     }
 
-    private func ensureFolder(name: String, parent: String) async throws -> String {
-        let query = "name='\(queryEscape(name))' and mimeType='application/vnd.google-apps.folder' and '\(queryEscape(parent))' in parents and trashed=false"
+    private func rootFolder() async throws -> String {
+        let hash = tokenHash()
+        if let cached = rootFolderID, rootFolderTokenHash == hash { return cached }
+        if let cached = loadCachedRootFolder(hash: hash) {
+            rootFolderID = cached
+            rootFolderTokenHash = hash
+            return cached
+        }
+        let query = "name='Madeira Cloud Saves' and mimeType='application/vnd.google-apps.folder' and 'root' in parents and trashed=false"
         let listData = try await send(driveURL("/files", query: [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "fields", value: "files(id)"),
             URLQueryItem(name: "pageSize", value: "10"),
         ]))
         let list = try jsonObject(listData)
-        if let files = list["files"] as? [[String: Any]], let first = files.first, let id = first["id"] as? String {
+        if let files = list["files"] as? [[String: Any]], let first = files.first, let id = first["id"] as? String, !id.isEmpty {
+            rootFolderID = id
+            rootFolderTokenHash = hash
+            saveCachedRootFolder(id, hash: hash)
             return id
         }
         let body: [String: Any] = [
-            "name": name,
+            "name": "Madeira Cloud Saves",
             "mimeType": "application/vnd.google-apps.folder",
-            "parents": [parent],
+            "parents": ["root"],
         ]
         let bodyData = try JSONSerialization.data(withJSONObject: body)
         let created = try await send(driveURL("/files", query: [URLQueryItem(name: "fields", value: "id")]),
@@ -185,18 +251,19 @@ actor LuaingGoogleDriveCloud {
         guard let id = (try jsonObject(created))["id"] as? String, !id.isEmpty else {
             throw LuaingError.badResponse("Google Drive did not create the save folder.")
         }
+        rootFolderID = id
+        rootFolderTokenHash = hash
+        saveCachedRootFolder(id, hash: hash)
         return id
     }
 
-    private func appFolder(appID: Int, accountID: UInt32) async throws -> String {
-        let root = try await ensureFolder(name: "Madeira Cloud Saves", parent: "root")
-        let account = try await ensureFolder(name: String(accountID), parent: root)
-        return try await ensureFolder(name: String(appID), parent: account)
+    private func driveName(accountID: UInt32, appID: Int, path: String) -> String {
+        let digest = SHA256.hash(data: Data("\(accountID)|\(appID)|\(path.lowercased())".utf8))
+        return digest.map { String(format: "%02x", $0) }.joined() + ".save"
     }
 
-    private func driveName(for cloudPath: String) -> String {
-        let digest = SHA256.hash(data: Data(cloudPath.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined() + ".save"
+    private func fileKey(accountID: UInt32, appID: Int, path: String) -> String {
+        "\(accountID):\(appID):\(path.lowercased())"
     }
 
     private func findFile(name: String, folder: String) async throws -> String? {
@@ -228,12 +295,26 @@ actor LuaingGoogleDriveCloud {
 
     func listing(appID: Int, accountID: UInt32) async throws -> SteamCloudListing {
         guard accountID != 0 else { throw LuaingError.message("Steam is not signed in yet; try again.") }
-        let folder = try await appFolder(appID: appID, accountID: accountID)
+        do {
+            return try await listingOnce(appID: appID, accountID: accountID)
+        } catch {
+            if String(describing: error).contains("HTTP 404") {
+                rootFolderID = nil
+                rootFolderTokenHash = nil
+                try? FileManager.default.removeItem(at: cacheFileURL())
+                return try await listingOnce(appID: appID, accountID: accountID)
+            }
+            throw error
+        }
+    }
+
+    private func listingOnce(appID: Int, accountID: UInt32) async throws -> SteamCloudListing {
+        let root = try await rootFolder()
         var files: [SteamCloudFile] = []
         var pageToken: String?
         repeat {
             var query = [
-                URLQueryItem(name: "q", value: "'\(queryEscape(folder))' in parents and trashed=false"),
+                URLQueryItem(name: "q", value: "'\(queryEscape(root))' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'"),
                 URLQueryItem(name: "fields", value: "nextPageToken,files(id,name,size,modifiedTime,appProperties)"),
                 URLQueryItem(name: "pageSize", value: "1000"),
             ]
@@ -243,7 +324,12 @@ actor LuaingGoogleDriveCloud {
             let children = object["files"] as? [[String: Any]] ?? []
             for child in children {
                 guard let properties = child["appProperties"] as? [String: Any],
+                      let rawApp = properties["steamAppID"] as? String, rawApp == String(appID),
+                      let rawAccount = properties["steamAccountID"] as? String, rawAccount == String(accountID),
                       let path = properties["cloudPath"] as? String, !path.isEmpty else { continue }
+                if let id = child["id"] as? String {
+                    fileIDs[fileKey(accountID: accountID, appID: appID, path: path)] = id
+                }
                 let sizeText = child["size"] as? String ?? ""
                 let size = UInt64(sizeText) ?? 0
                 var sha = Data()
@@ -267,10 +353,16 @@ actor LuaingGoogleDriveCloud {
 
     func download(appID: Int, entry: SteamCloudEntry, accountID: UInt32) async throws -> Data {
         guard accountID != 0 else { throw LuaingError.message("Steam is not signed in yet; try again.") }
-        let folder = try await appFolder(appID: appID, accountID: accountID)
-        guard let id = try await findFile(name: driveName(for: entry.path), folder: folder) else {
+        let key = fileKey(accountID: accountID, appID: appID, path: entry.path)
+        var id = fileIDs[key]
+        if id == nil {
+            let root = try await rootFolder()
+            id = try await findFile(name: driveName(accountID: accountID, appID: appID, path: entry.path), folder: root)
+        }
+        guard let id else {
             throw LuaingError.message("The save file is no longer in Google Drive. Sync again.")
         }
+        fileIDs[key] = id
         let data = try await downloadFile(id: id)
         if !entry.cloudSHA.isEmpty, Data(Insecure.SHA1.hash(data: data)) != entry.cloudSHA {
             throw LuaingError.message("The Google Drive save changed since it was checked. Try again.")
@@ -280,10 +372,11 @@ actor LuaingGoogleDriveCloud {
 
     func upload(appID: Int, path: String, data: Data, modified: UInt64, accountID: UInt32) async throws -> String {
         guard accountID != 0 else { throw LuaingError.message("Steam is not signed in yet; try again.") }
-        let folder = try await appFolder(appID: appID, accountID: accountID)
-        let name = driveName(for: path)
+        let root = try await rootFolder()
+        let key = fileKey(accountID: accountID, appID: appID, path: path)
+        let existing = fileIDs[key]
+        let name = driveName(accountID: accountID, appID: appID, path: path)
         let shaHex = SteamCloudPlan.hex(Data(Insecure.SHA1.hash(data: data)))
-        let existing = try await findFile(name: name, folder: folder)
         var metadata: [String: Any] = [
             "name": name,
             "mimeType": "application/octet-stream",
@@ -291,9 +384,11 @@ actor LuaingGoogleDriveCloud {
                 "cloudPath": path,
                 "sha1": shaHex,
                 "timestamp": String(modified),
+                "steamAppID": String(appID),
+                "steamAccountID": String(accountID),
             ],
         ]
-        if existing == nil { metadata["parents"] = [folder] }
+        if existing == nil { metadata["parents"] = [root] }
         let boundary = "MadeiraBoundary\(UUID().uuidString)"
         let metadataData = try JSONSerialization.data(withJSONObject: metadata)
         var body = Data()
@@ -318,6 +413,7 @@ actor LuaingGoogleDriveCloud {
         guard let id = object["id"] as? String, !id.isEmpty else {
             throw LuaingError.badResponse("Google Drive did not accept the save file.")
         }
+        fileIDs[key] = id
         return id
     }
 }
