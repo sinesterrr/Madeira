@@ -35,6 +35,7 @@
 		A1D0B0020000000000000000 /* SwiftLuaing/LuaingClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0B0020000000000000000 /* LuaingClient.swift */; };
 		A1D0B0030000000000000000 /* SwiftLuaing/LuaingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0B0030000000000000000 /* LuaingStore.swift */; };
 		A1D0B0040000000000000000 /* SwiftLuaing/LuaingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0B0040000000000000000 /* LuaingViews.swift */; };
+		A1D0B0050000000000000000 /* SwiftLuaing/LuaingGoogleDrive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D0B0050000000000000000 /* LuaingGoogleDrive.swift */; };
 		A1AF10010000000000000000 /* SwiftAutofix/AutofixModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10010000000000000000 /* AutofixModels.swift */; };
 		A1AF10020000000000000000 /* SwiftAutofix/AutofixT3Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10020000000000000000 /* AutofixT3Client.swift */; };
 		A1AF10030000000000000000 /* SwiftAutofix/AutofixActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AF10030000000000000000 /* AutofixActions.swift */; };
@@ -444,6 +445,7 @@
 		A2D0B0020000000000000000 /* LuaingClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftLuaing/LuaingClient.swift"; sourceTree = "<group>"; };
 		A2D0B0030000000000000000 /* LuaingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftLuaing/LuaingStore.swift"; sourceTree = "<group>"; };
 		A2D0B0040000000000000000 /* LuaingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftLuaing/LuaingViews.swift"; sourceTree = "<group>"; };
+		A2D0B0050000000000000000 /* LuaingGoogleDrive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftLuaing/LuaingGoogleDrive.swift"; sourceTree = "<group>"; };
 		A2AF10010000000000000000 /* AutofixModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixModels.swift"; sourceTree = "<group>"; };
 		A2AF10020000000000000000 /* AutofixT3Client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixT3Client.swift"; sourceTree = "<group>"; };
 		A2AF10030000000000000000 /* AutofixActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAutofix/AutofixActions.swift"; sourceTree = "<group>"; };
@@ -896,6 +898,7 @@
 				A2D0B0020000000000000000 /* LuaingClient.swift */,
 				A2D0B0030000000000000000 /* LuaingStore.swift */,
 				A2D0B0040000000000000000 /* LuaingViews.swift */,
+				A2D0B0050000000000000000 /* LuaingGoogleDrive.swift */,
 				A2AF10010000000000000000 /* AutofixModels.swift */,
 				A2AF10020000000000000000 /* AutofixT3Client.swift */,
 				A2AF10030000000000000000 /* AutofixActions.swift */,
@@ -1546,6 +1549,7 @@
 				A1D0B0020000000000000000 /* SwiftLuaing/LuaingClient.swift in Sources */,
 				A1D0B0030000000000000000 /* SwiftLuaing/LuaingStore.swift in Sources */,
 				A1D0B0040000000000000000 /* SwiftLuaing/LuaingViews.swift in Sources */,
+				A1D0B0050000000000000000 /* SwiftLuaing/LuaingGoogleDrive.swift in Sources */,
 				A1AF10010000000000000000 /* SwiftAutofix/AutofixModels.swift in Sources */,
 				A1AF10020000000000000000 /* SwiftAutofix/AutofixT3Client.swift in Sources */,
 				A1AF10030000000000000000 /* SwiftAutofix/AutofixActions.swift in Sources */,

@@ -26,6 +26,7 @@ luaing = [
     "app/Madeira/SwiftLuaing/LuaingClient.swift",
     "app/Madeira/SwiftLuaing/LuaingStore.swift",
     "app/Madeira/SwiftLuaing/LuaingViews.swift",
+    "app/Madeira/SwiftLuaing/LuaingGoogleDrive.swift",
 ]
 project = read("app/Madeira.xcodeproj/project.pbxproj")
 for name in luaing:
@@ -108,6 +109,11 @@ require("app/Madeira/SwiftLuaing/LuaingClient.swift", "mergeCloudRedirectConfig(
 require("app/Madeira/SwiftLuaing/LuaingModels.swift", "struct LuaingGoogleTokens")
 require("app/Madeira/SwiftLuaing/LuaingStore.swift", "func enableGoogleDriveSaves(")
 require("app/Madeira/SwiftLuaing/LuaingViews.swift", "Google Drive cloud saves (free)")
+require("app/Madeira/SwiftLuaing/LuaingGoogleDrive.swift", "LuaingGoogleDriveCloud")
+require("app/Madeira/SteamOwnedLibrary.swift", "uploadLuaingGoogleDrive")
+require("app/Madeira/SteamOwnedLibrary.swift", "LuaingGoogleDriveCloud.shared.listing")
+require("app/Madeira/SteamGames.swift", "Google Drive cloud saves")
+require("app/Madeira/SteamGames.swift", "Connect Google Drive in Luaing")
 require("app/Madeira/SwiftLuaing/LuaingViews.swift", "final class LuaingGoogleAuthServer")
 require("app/Madeira/SwiftLuaing/LuaingViews.swift", "struct LuaingSafariView")
 require("app/Madeira/SwiftLuaing/LuaingStore.swift", "final class LuaingFixesStore")

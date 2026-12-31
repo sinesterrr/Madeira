@@ -211,7 +211,13 @@ not download the game from the Luaing tab itself.
   `opensteamtool.toml`. The optional paid **LuaCloud** section still fetches an `lc_…`
   key from `/api/luacloud` and writes `s3_credentials.json` with provider `s3`.
   Hubcap key and cloud enable/disable controls live in Luaing Settings; Steam must be
-  restarted after enabling/disabling.
+  restarted after enabling/disabling. In addition, the game page's cloud section for a
+  Luaing-added game uses Google Drive directly (Valve refuses Cloud uploads for apps the
+  account does not own): `LuaingGoogleDrive.swift` stores each save under the user's Drive
+  `Madeira Cloud Saves/<accountId>/<appId>` folder with the Steam Cloud path/SHA-1 in
+  `appProperties`, and `SteamOwnedLibrary` routes that game's listing/download/upload
+  through it using the same comparison, conflict, and backup flow. The section is headed
+  **Google Drive cloud saves** and asks to connect Drive if it is not connected.
 - Updates: `SteamOwnedLibrary.refreshLibrary` calls `LuaingStore.refreshAddedGames()`
   automatically (throttled once per game per 24h because LuaTools caps the standard
   manifest endpoint); manual **Check for updates** forces it. For an installed Luaing
@@ -242,7 +248,8 @@ not download the game from the Luaing tab itself.
   load and waits up to 20s for `opensteamtool\main.log` to say init complete, so
   hooks are ready before Dock starts the session; patch stack still applies on the
   pinned `.madeira-patches` submodule via the updated `apply.sh`),
-  and `project.pbxproj` registration of the four Swift files.
+  `SteamGames.swift` (`SteamCloudSection` shows Google Drive wording and connection
+  hint for Luaing games), and `project.pbxproj` registration of the five SwiftLuaing files.
   `LuaingClient.patchOpenSteamToolForDock()` binary-patches BetterSteamTools v1.1.1 in
   two places: `IsSteamHost()` so its DllMain starts inside `dockhost.exe`, and
   `GetActiveUser()` so it returns the active account with `Universe = "Public"` even

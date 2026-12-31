@@ -1096,6 +1096,10 @@ final class SteamOwnedLibrary: ObservableObject {
 
     /// `refused`: Steam gave a result other than OK. The list is then empty without saying that the cloud is.
     private func cloudListing(_ appID: Int) async throws -> (list: SteamCloudListing, refused: Int32?) {
+        if LuaingLibrary.shared.game(appID: UInt32(appID)) != nil {
+            let accountID = UInt32(truncatingIfNeeded: session.steamID)
+            return (try await LuaingGoogleDriveCloud.shared.listing(appID: appID, accountID: accountID), nil)
+        }
         var request = ProtobufEncoder()
         request.writeUInt32(fieldNumber: 1, value: UInt32(appID))      // appid
         request.writeUInt64(fieldNumber: 2, value: 0)                  // synced_change_number: the whole list
@@ -1325,7 +1329,8 @@ final class SteamOwnedLibrary: ObservableObject {
         } catch {
             SteamLog.event("[steam-cloud] app=\(appID) download failed after=\(done) reason=\(Self.reason(error)) game-start=\(cloudCutOff ? 1 : 0)")
             if cloudCutOff { state.checked = nil } else {
-                state.problem = "Steam Cloud download stopped: \(SteamSignIn.message(error)) Saves already downloaded are in place; nothing else was changed."
+                let source = LuaingLibrary.shared.game(appID: UInt32(appID)) != nil ? "Google Drive" : "Steam Cloud"
+                state.problem = "\(source) download stopped: \(SteamSignIn.message(error)) Saves already downloaded are in place; nothing else was changed."
             }
         }
         recordBaseline(appID, settled: settled)
@@ -1336,6 +1341,10 @@ final class SteamOwnedLibrary: ObservableObject {
     /// One cloud file's bytes, checked against the SHA-1 of the comparison:
     /// a file that changed in the cloud since then throws.
     private func cloudFile(_ appID: Int, _ entry: SteamCloudEntry) async throws -> Data {
+        if LuaingLibrary.shared.game(appID: UInt32(appID)) != nil {
+            return try await LuaingGoogleDriveCloud.shared.download(appID: appID, entry: entry,
+                                                                     accountID: UInt32(truncatingIfNeeded: session.steamID))
+        }
         var request = ProtobufEncoder()
         request.writeUInt32(fieldNumber: 1, value: UInt32(appID))    // appid
         request.writeString(fieldNumber: 2, value: entry.path)       // filename
@@ -1359,6 +1368,9 @@ final class SteamOwnedLibrary: ObservableObject {
     /// confirms the cloud now holds them.
     private func upload(_ appID: Int, _ wanted: [SteamCloudEntry]) async -> Bool {
         guard Self.cloudEnabled, signedIn, !cloudBlocked, var state = cloud[appID], !wanted.isEmpty else { return false }
+        if LuaingLibrary.shared.game(appID: UInt32(appID)) != nil {
+            return await uploadLuaingGoogleDrive(appID, wanted)
+        }
         state.phase = .uploading(done: 0, of: wanted.count); state.problem = nil; cloud[appID] = state
         var done = 0
         var batchID: UInt64 = 0
@@ -1457,6 +1469,52 @@ final class SteamOwnedLibrary: ObservableObject {
             SteamLog.event("[steam-cloud] app=\(appID) upload failed after=\(done) reason=\(Self.reason(error)) game-start=\(cloudCutOff ? 1 : 0)")
             if cloudCutOff { state.checked = nil } else {
                 state.problem = "Steam Cloud upload stopped: \(SteamSignIn.message(error)) This device's saves were not changed."
+            }
+        }
+        state.lastUpload = done; state.phase = .ready; cloud[appID] = state
+        return done > 0
+    }
+
+    /// Luaing-added games are not owned by the signed-in Steam account, so
+    /// Valve refuses their Cloud uploads. Upload their changed saves through
+    /// the Google Drive sign-in stored by the Luaing tab instead.
+    private func uploadLuaingGoogleDrive(_ appID: Int, _ wanted: [SteamCloudEntry]) async -> Bool {
+        guard Self.cloudEnabled, signedIn, !cloudBlocked, var state = cloud[appID], !wanted.isEmpty else { return false }
+        state.phase = .uploading(done: 0, of: wanted.count); state.problem = nil; cloud[appID] = state
+        var done = 0
+        do {
+            guard let context = try await cloudContext(appID) else { throw SteamFileError.invalid("This game's save folders could not be found.") }
+            let accountID = UInt32(truncatingIfNeeded: session.steamID)
+            let replaced = wanted.filter { !$0.cloudSHA.isEmpty }
+            if !replaced.isEmpty {
+                let backup = Self.cloudBackup(appID).appendingPathComponent("cloud", isDirectory: true)
+                for entry in replaced {
+                    guard !cloudBlocked, Self.cloudEnabled else { throw CancellationError() }
+                    guard let place = context.paths.location(cloudPath: entry.path) else { continue }
+                    let file = try await cloudFile(appID, entry)
+                    var target = backup.appendingPathComponent(SteamCloudPaths.split(entry.path).root ?? "remote", isDirectory: true)
+                    for part in place.parts { target.appendPathComponent(part) }
+                    try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try file.write(to: target, options: .atomic)
+                }
+                SteamLog.event("[steam-cloud] app=\(appID) cloud copies backed up before upload files=\(replaced.count) google-drive=1")
+            }
+            for entry in wanted {
+                guard !cloudBlocked, Self.cloudEnabled else { throw CancellationError() }
+                guard let place = context.paths.location(cloudPath: entry.path) else { continue }
+                let url = try context.paths.resolve(base: place.base, parts: place.parts)
+                let file = try Data(contentsOf: url)
+                guard file.count <= SteamCloudTransfer.maxFileBytes else { throw SteamFileError.invalid("A save is too large to upload.") }
+                let time = UInt64(max(0, (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? Date().timeIntervalSince1970))
+                _ = try await LuaingGoogleDriveCloud.shared.upload(appID: appID, path: entry.path, data: file, modified: time, accountID: accountID)
+                done += 1
+                state.phase = .uploading(done: done, of: wanted.count); cloud[appID] = state
+            }
+            SteamLog.event("[steam-cloud] app=\(appID) uploaded files=\(done) google-drive=1")
+        } catch {
+            SteamLog.event("[steam-cloud] app=\(appID) upload failed after=\(done) reason=\(Self.reason(error)) game-start=\(cloudCutOff ? 1 : 0)")
+            if cloudCutOff { state.checked = nil } else {
+                state.problem = "Google Drive upload stopped: \(SteamSignIn.message(error)) This device's saves were not changed."
             }
         }
         state.lastUpload = done; state.phase = .ready; cloud[appID] = state

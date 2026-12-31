@@ -52,7 +52,7 @@ require('guard Self.cloudEnabled else { noteCloudOff(); return nil }' in hold
 require('static var cloudQuitEnabled: Bool { cloudEnabled &&' in owned and 'if SteamOwnedLibrary.cloudEnabled {' in games
         and 'if SteamOwnedLibrary.cloudEnabled, !steam.cloudUndecided.isEmpty {' in games,
         "off: the game page's section, the library's note and the upload button are hidden")
-require(owned.count('Self.cloudEnabled else { throw CancellationError() }') == 3
+require(owned.count('Self.cloudEnabled else { throw CancellationError() }') == 5
         and 'guard Self.cloudEnabled, !cloudBusy.contains(appID)' in owned,
         'off: a running transfer stops between files and no choice is applied')
 turned_on = owned[owned.index('func cloudTurnedOn()'):owned.index('func cloudTurnedOff()')]

@@ -1900,6 +1900,7 @@ struct SteamCloudSection: View {
     @State private var confirmCloud = false
     @State private var confirmDevice = false
 
+    private var isLuaing: Bool { LuaingLibrary.shared.game(appID: UInt32(appID)) != nil }
     private static func when(_ seconds: UInt64) -> String {
         seconds == 0 ? "unknown date" : Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
     }
@@ -1913,16 +1914,22 @@ struct SteamCloudSection: View {
             Section {
                 rows
             } header: {
-                Text("Steam Cloud")
+                Text(isLuaing ? "Google Drive cloud saves" : "Steam Cloud")
             } footer: {
-                Text("Syncs when Madeira starts and when this page opens, not while you play. Use Upload saves when you stop. Replaced saves go to Files › Madeira › Steam Cloud Backups.")
+                if isLuaing {
+                    Text("Syncs this Luaing game's saves with your connected Google Drive. Replaced saves go to Files › Madeira › Steam Cloud Backups.")
+                } else {
+                    Text("Syncs when Madeira starts and when this page opens, not while you play. Use Upload saves when you stop. Replaced saves go to Files › Madeira › Steam Cloud Backups.")
+                }
             }
         }
     }
 
     @ViewBuilder private var rows: some View {
         let state = steam.cloud[appID]
-        if !steam.signedIn {
+        if isLuaing && !LuaingClient.googleDriveConnected() {
+            Text("Connect Google Drive in Luaing → Settings to sync this game's saves.").foregroundStyle(.secondary)
+        } else if !steam.signedIn {
             Text("Sign in to Steam to use Steam Cloud.").foregroundStyle(.secondary)
         } else if let state {
             switch state.phase {
