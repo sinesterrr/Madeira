@@ -8868,12 +8868,12 @@ extension LibraryView {
         if #available(iOS 18.0, *) {
             TabView(selection: lookSelection) {
                 Tab(NewLookTab.library.title, systemImage: NewLookTab.library.symbol, value: NewLookTab.library) { lookStack(.library) }
-                Tab(NewLookTab.hydra.title, systemImage: NewLookTab.hydra.symbol, value: NewLookTab.hydra) { lookStack(.hydra) }
-                Tab(NewLookTab.luaing.title, systemImage: NewLookTab.luaing.symbol, value: NewLookTab.luaing) { lookStack(.luaing) }
                 Tab(NewLookTab.stores.title, systemImage: NewLookTab.stores.symbol, value: NewLookTab.stores) { lookStack(.stores) }
                 Tab(NewLookTab.downloads.title, systemImage: NewLookTab.downloads.symbol, value: NewLookTab.downloads) { lookStack(.downloads) }
                     .badge(lookDownloads.badge.map { Text(verbatim: $0) })
                 Tab(NewLookTab.settings.title, systemImage: NewLookTab.settings.symbol, value: NewLookTab.settings) { lookStack(.settings) }
+                Tab(NewLookTab.hydra.title, systemImage: NewLookTab.hydra.symbol, value: NewLookTab.hydra) { lookStack(.hydra) }
+                Tab(NewLookTab.luaing.title, systemImage: NewLookTab.luaing.symbol, value: NewLookTab.luaing) { lookStack(.luaing) }
                 Tab(value: NewLookTab.search, role: .search) { lookStack(.search) }
             }
         } else {

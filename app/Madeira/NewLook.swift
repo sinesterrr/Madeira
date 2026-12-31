@@ -264,7 +264,7 @@ struct NewLookBackground: View {
 // MARK: - Tabs
 
 enum NewLookTab: Int, CaseIterable {
-    case library, hydra, luaing, stores, downloads, settings, search
+    case library, stores, downloads, settings, hydra, luaing, search
     var title: String {
         switch self {
         case .library: return L("Library")
@@ -290,7 +290,7 @@ enum NewLookTab: Int, CaseIterable {
     }
     /// LB and RB go round the four tabs (Search is Y).
     func step(_ by: Int) -> NewLookTab {
-        let ring: [NewLookTab] = [.library, .hydra, .luaing, .stores, .downloads, .settings]
+        let ring: [NewLookTab] = [.library, .stores, .downloads, .settings, .hydra, .luaing]
         let index = ring.firstIndex(of: self) ?? 0
         return ring[(index + by + ring.count) % ring.count]
     }

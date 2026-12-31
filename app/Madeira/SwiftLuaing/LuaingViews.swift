@@ -57,20 +57,15 @@ struct LuaingRootView: View {
                 if !store.searchError.isEmpty {
                     Text(store.searchError).font(.caption).foregroundStyle(.red)
                 }
-                if store.results.isEmpty && !store.searching && !store.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView.search(text: store.query)
-                } else if store.results.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text("Luaing").font(.title3.weight(.semibold))
-                        Text("Search a Steam game and add it to your library. It appears under Stores → Steam as not installed; tap Download there to download it with Madeira like any other Steam game.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                if trimmedQuery.isEmpty {
+                    if store.addedGames.isEmpty {
+                        emptyIntro
+                    } else {
+                        addedGamesSection
                     }
-                    .padding(.vertical, 24)
-                } else {
+                } else if store.results.isEmpty && !store.searching {
+                    ContentUnavailableView.search(text: store.query)
+                } else if !store.results.isEmpty {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 14)], alignment: .leading, spacing: 16) {
                         ForEach(store.results) { game in
                             Button { selectedGame = game } label: {
@@ -93,6 +88,12 @@ struct LuaingRootView: View {
         .sheet(item: $selectedGame) { game in
             LuaingGameSheet(game: game)
         }
+        .onChange(of: selectedGame) { _, game in
+            if game == nil { store.refreshAdded() }
+        }
+        .onChange(of: showFixes) { _, showing in
+            if !showing { store.refreshAdded() }
+        }
         .sheet(isPresented: $showSettings) {
             LuaingSettingsSheet()
         }
@@ -113,6 +114,42 @@ struct LuaingRootView: View {
         }
         .task { await store.start(); await store.refreshAddedGames() }
         .onAppear { store.refreshAdded() }
+    }
+
+    private var trimmedQuery: String {
+        store.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var emptyIntro: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text("Luaing").font(.title3.weight(.semibold))
+            Text("Search a Steam game and add it to your library. It appears under Stores → Steam as not installed; tap Download there to download it with Madeira like any other Steam game.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 24)
+    }
+
+    private var addedGamesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Your Luaing games").font(.headline)
+            Text("\(store.addedGames.count) game\(store.addedGames.count == 1 ? "" : "s") with LuaTools depot keys and manifests. Tap a game to open it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 14)], alignment: .leading, spacing: 16) {
+                ForEach(store.addedGames) { added in
+                    Button {
+                        selectedGame = LuaingSearchResult(id: Int(added.appID), name: added.name, iconURL: nil, coverURL: nil)
+                    } label: {
+                        LuaingGameCard(game: LuaingSearchResult(id: Int(added.appID), name: added.name, iconURL: nil, coverURL: nil), added: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     private var signInCard: some View {

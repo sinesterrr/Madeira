@@ -98,8 +98,8 @@ check(".filter { $0.value.layer == layer" in pad and "items[$0]?.layer == top.na
 # 5. The Library and the game page.
 check('LibraryReadyGame.all(search: "")' in look and 'static func all(search: String) -> [LibraryReadyGame]' in look,
       'the Library lists every installed game, last played first')
-check('struct NewLookTabBar' not in look and 'case library, stores, downloads, settings, search' in look,
-      "tabs: Library, Stores, Downloads, Settings and Search, on Apple's tab bar only (the game page has no copy of it)")
+check('struct NewLookTabBar' not in look and 'case library, stores, downloads, settings, hydra, luaing, search' in look,
+      "tabs: Library, Stores, Downloads, Settings, More (Hydra, Luaing) and Search, on Apple's tab bar only (the game page has no copy of it)")
 check('lookOpenGame(entry)' in library and 'case .game(let id, let tab, let depth):' in library
       and 'fullScreenCover(item: $selected' not in library,
       "the game page is pushed inside its tab like any iPhone page (system Back, swipe, tab bar stays)")

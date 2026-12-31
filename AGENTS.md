@@ -220,8 +220,12 @@ not download the game from the Luaing tab itself.
   the normal Steam **Update** badge/button in Stores → Steam and downloads through the
   same native path.
 - Upstream hooks are minimal: `NewLook.swift` (`NewLookTab.luaing`, title Luaing,
-  symbol `key.horizontal`, step ring), `Library.swift` (`luaingPath`, iOS 18 Tab,
-  `.luaing` stack/path), `DepotDownloader.swift` (empty-by-default override depot
+  symbol `key.horizontal`, step ring; tab order is Library, Stores, Downloads,
+  Settings, Hydra, Luaing, Search so Hydra/Luaing sit in the system More section),
+  `Library.swift` (`luaingPath`, iOS 18 Tab, `.luaing` stack/path),
+  `LuaingStore.addedGames` / `LuaingViews` (when the search field is empty the Luaing
+  tab lists every added LuaTools game and opens the same `LuaingGameSheet` on tap),
+  `DepotDownloader.swift` (empty-by-default override depot
   keys/manifests for Luaing only; normal downloads unchanged),
   `SteamOwnedLibrary.swift` (`listed` merges `LuaingLibrary.shared.ownedGames()`,
   `luaingDidChange()` refresh, and `run(_:)` uses the saved Luaing `SteamAppInfo`,

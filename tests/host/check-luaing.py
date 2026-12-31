@@ -34,7 +34,7 @@ for name in luaing:
     if base not in project:
         errors.append(f"project.pbxproj: missing {base}")
 
-require("app/Madeira/NewLook.swift", "case library, hydra, luaing, stores, downloads, settings, search")
+require("app/Madeira/NewLook.swift", "case library, stores, downloads, settings, hydra, luaing, search")
 require("app/Madeira/NewLook.swift", 'case .luaing: return "Luaing"')
 require("app/Madeira/Library.swift", "case .luaing:")
 require("app/Madeira/Library.swift", "LuaingRootView()")
@@ -60,6 +60,8 @@ require("app/Madeira/SwiftLuaing/LuaingClient.swift", "openSteamToolUniversePatc
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "openSteamToolUniverseLegacyTest")
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "steamUICodecsInstalled")
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "installSteamCodecPackages")
+require("app/Madeira/SwiftLuaing/LuaingStore.swift", "var addedGames")
+require("app/Madeira/SwiftLuaing/LuaingViews.swift", '"Your Luaing games"')
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "unlockerClientSupported")
 require("app/Madeira/ContentView.swift", "switching Steam client to November 2026")
 require("app/Madeira/SwiftLuaing/LuaingClient.swift", "SteamRuntimeFiles.installedBuild(drive: LibraryModel.drive)")

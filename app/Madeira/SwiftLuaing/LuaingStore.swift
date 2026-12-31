@@ -21,6 +21,7 @@ final class LuaingStore: ObservableObject {
     @Published var errorMessage = ""
     @Published var jobs: [LuaingJob] = []
     @Published private(set) var addedIDs: Set<Int> = []
+    @Published private(set) var addedGames: [LuaingAddedGame] = []
     @Published var updateStatus = ""
     @Published private(set) var checkingUpdates = false
 
@@ -30,7 +31,7 @@ final class LuaingStore: ObservableObject {
     private init() {}
 
     func start() async {
-        addedIDs = LuaingLibrary.shared.addedAppIDs()
+        refreshAdded()
         guard !started else { return }
         started = true
         guard LuaingAuthStore.load() != nil else { return }
@@ -45,7 +46,9 @@ final class LuaingStore: ObservableObject {
     }
 
     func refreshAdded() {
-        addedIDs = LuaingLibrary.shared.addedAppIDs()
+        let games = LuaingLibrary.shared.allGames().sorted { $0.addedAt > $1.addedAt }
+        addedGames = games
+        addedIDs = Set(games.map(\.id))
     }
 
     func isAdded(_ appID: Int) -> Bool {
@@ -271,7 +274,7 @@ final class LuaingStore: ObservableObject {
                                          source: usedSource, addedAt: Date(), depots: addedDepots,
                                          luaText: pack.luaText)
             try LuaingLibrary.shared.add(record, manifests: manifests)
-            addedIDs.insert(game.id)
+            refreshAdded()
             SteamOwnedLibrary.shared.luaingDidChange()
             markChecked(game.id)
             setMessage(jobID, "Added to Steam library. Open Stores → Steam and tap Download.", state: .done)
@@ -392,7 +395,7 @@ final class LuaingStore: ObservableObject {
             return
         }
         if !changedNames.isEmpty {
-            addedIDs = LuaingLibrary.shared.addedAppIDs()
+            refreshAdded()
             SteamOwnedLibrary.shared.luaingDidChange()
         }
         var parts: [String] = []
@@ -410,7 +413,7 @@ final class LuaingStore: ObservableObject {
 
     func removeFromLibrary(appID: Int) {
         LuaingLibrary.shared.remove(appID: UInt32(appID))
-        addedIDs.remove(appID)
+        refreshAdded()
         SteamOwnedLibrary.shared.luaingDidChange()
     }
 }
