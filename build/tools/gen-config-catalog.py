@@ -44,6 +44,16 @@ INT_READERS = {"madeira_cfg_int", "mad_cfg_int_pe"}
 
 # Titles, kinds and fixed choices for options with a dedicated Settings row.
 # "choices" are (value, label); the empty value means "remove the key".
+# What the Apple Pencil's touch, long press and squeeze can do (PencilAction in app/Madeira/ContentView.swift).
+PENCIL_ACTIONS = [("none", "Nothing"), ("mouse-left", "Left click"), ("mouse-right", "Right click"),
+                  ("mouse-middle", "Middle click"), ("scroll-up", "Scroll up"), ("scroll-down", "Scroll down"),
+                  ("radial", "Radial menu"), ("keyboard", "Show the keyboard"),
+                  ("esc", "Esc"), ("tab", "Tab"), ("enter", "Enter"), ("space", "Space"), ("backspace", "Backspace"),
+                  ("shift", "Shift"), ("ctrl", "Ctrl"), ("alt", "Alt"),
+                  ("up", "Up arrow"), ("down", "Down arrow"), ("left", "Left arrow"), ("right", "Right arrow")]
+PENCIL_ACTIONS += [(c.lower(), c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"]
+PENCIL_ACTIONS += [(f"f{n}", f"F{n}") for n in range(1, 13)]
+
 OVERLAY = {
     # library-home (Dec 25 2026)
     "env.MADEIRA_LIBRARY_HOME": {"category": 'App & front end', "title": 'New Library look', "kind": "bool", "default": '1',
@@ -294,9 +304,26 @@ OVERLAY = {
     # Apple Pencil as a mouse (app/Madeira/ContentView.swift, MetalBackedView).
     "pencil-mouse": {"category": "App & front end", "title": "Apple Pencil as a mouse",
                 "kind": "bool", "default": "0", "sources": ["app/Madeira/ContentView.swift"],
-                "note": "1: the Apple Pencil acts as a mouse. Touching the screen is a left press and drag as before; "
-                        "hovering above it moves the pointer; squeezing an Apple Pencil Pro right-clicks where it is. "
-                        "Ignored in mouse-look (relative) mode. A game's own config can set it. [pencil] line in the log."},
+                "note": "1: the Apple Pencil acts as a mouse. The pointer is always where its tip is: hovering moves it, "
+                        "touching holds the left button, squeezing an Apple Pencil Pro holds the right one. The three "
+                        "pencil- options below change what a touch, a long press and a squeeze do. Ignored in mouse-look "
+                        "(relative) mode. A game's own config can set it. [pencil] line in the log."},
+    "pencil-press": {"category": "App & front end", "title": "Apple Pencil: touch",
+                "kind": "choice", "default": "", "sources": ["app/Madeira/ContentView.swift"],
+                "choices": [("", "Default (left click)")] + PENCIL_ACTIONS,
+                "note": "Held while the tip is on the screen. Needs Apple Pencil as a mouse. A game's own config can set it."},
+    "pencil-long-press": {"category": "App & front end", "title": "Apple Pencil: long press",
+                "kind": "choice", "default": "", "sources": ["app/Madeira/ContentView.swift"],
+                "choices": [("", "Default (none)")] + PENCIL_ACTIONS,
+                "note": "Runs when the tip stays still for half a second, and is held until it lifts. With one set, the "
+                        "touch action waits until the tip moves or lifts. Needs Apple Pencil as a mouse. A game's own "
+                        "config can set it."},
+    "pencil-squeeze": {"category": "App & front end", "title": "Apple Pencil Pro: squeeze",
+                "kind": "choice", "default": "", "sources": ["app/Madeira/ContentView.swift"],
+                "choices": [("", "Default (right click)")] + PENCIL_ACTIONS,
+                "note": "Held while you squeeze. Radial menu: the ring opens at the tip and waits for a tap; squeeze again "
+                        "to close it. It needs the touch controls shown, and uses the layout's radial menu when it has "
+                        "one. Needs Apple Pencil as a mouse. A game's own config can set it."},
     "background-gpu-gate": {"category": "App & front end", "title": "Hold GPU work in the background",
                 "kind": "bool", "default": "1", "sources": ["app/Madeira/BackgroundRun.swift"],
                 "note": "On by default. While Madeira is not the active app, any thread other than the app's main "
@@ -2738,6 +2765,12 @@ OVERLAY.setdefault("env.MADEIRA_BLOCK_RING", {"category": "Debugging / logs", "t
     "note": "[block-ring] (log only) Off except for games whose crash no log explains. 1: each thread keeps its last 4096 pieces of code, and a crash writes the crashed thread's list to the log. Slows the game a little.", "sources": ["FEX/FEXCore/Source/Interface/Core/JIT/JIT.cpp", "build/ntdll-unix/signal_arm64_ios.c"]})
 OVERLAY.setdefault("env.MADEIRA_FEX_VEX_UNASKED", {"category": "Emulator (FEX)", "title": "64-bit games: run AVX instructions a game uses without asking", "kind": "bool", "default": "1",
     "note": "[vex-unasked] (vex-unasked) On by default. Games are still told that there is no AVX, but an AVX instruction they run anyway is carried out. Before, the game stopped with Windows error 0xC000001D or exit code 3 (SILENT HILL 2, Arphros). 0: as before. Does nothing when AVX is on for the game (env.MADEIRA_FEX_AVX).", "sources": ["FEX/Source/Windows/Common/CPUFeatures.cpp", "FEX/FEXCore/Source/Interface/Core/Frontend.cpp"]})
+OVERLAY.setdefault("env.MADEIRA_FEX_NOEXEC_INVAL", {"category": "x86 emulation (FEX)", "title": "FEX: drop stale no-execute fault stubs on page unlock", "kind": "bool", "default": "1",
+    "note": "[noexec-inval] On by default. Avoids caching pure NOEXEC/PARTIAL_DECODE fault stubs and invalidates the preceding 4 KB page when a page becomes executable so page-straddling instructions do not keep a stale fault. 0: as before.", "sources": ["FEX/FEXCore/Source/Interface/Core/Core.cpp", "FEX/Source/Windows/Common/InvalidationTracker.cpp", "FEX/Source/Windows/ARM64EC/Module.cpp"]})
+OVERLAY.setdefault("env.MADEIRA_FEX_SECTION_MTRACK", {"category": "x86 emulation (FEX)", "title": "FEX: track writes to shared section views via page faults", "kind": "text", "default": "",
+    "note": "[section-mtrack] Unset by default. 64-bit program names separated by ; (for example Overwatch.exe), or 1 for every 64-bit program: traps writes to sibling views of shared code sections via page faults instead of per-instruction SMC_FULL validation. 0 or empty: off.", "sources": ["FEX/Source/Windows/Common/InvalidationTracker.cpp", "FEX/Source/Windows/ARM64EC/Module.cpp"]})
+OVERLAY.setdefault("env.MADEIRA_FEX_SUBPAGE_READ", {"category": "x86 emulation (FEX)", "title": "FEX: lazy per-4 KB read guard inside 16 KB host pages", "kind": "text", "default": "",
+    "note": "[subpage-read] Unset by default. 64-bit program names separated by ; (for example Overwatch.exe), or 1 for every 64-bit program: emits a fast inline check for reads targeting locked 4 KB subpages inside 16 KB host pages instead of sweeping sibling pages (use with env.MADEIRA_SUBPAGE_SWEEP = 0). 0 or empty: off.", "sources": ["FEX/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp", "FEX/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp", "FEX/Source/Windows/ARM64EC/Module.cpp"]})
 OVERLAY.setdefault("env.MADEIRA_FEX_FIST_RANGE", {"category": "Emulator (FEX)", "title": "32-bit games: numbers too big to convert", "kind": "bool", "default": "1",
     "note": "(fex-fist-range) On by default. An old-style (x87) number that does not fit into an integer becomes the value a PC gives, 0x80000000, not 0 or the nearest limit. 0: as before.", "sources": ["FEX/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87F64.cpp"]})
 OVERLAY.setdefault("env.MADEIRA_WINSXS_COMCTL_NATIVE", {})

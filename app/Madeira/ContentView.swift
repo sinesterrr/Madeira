@@ -5,6 +5,10 @@ import QuartzCore
 import Metal
 import os.log
 
+// Marquee selection and group arranging gestures adapted from BCDTouchControls.swift
+// (Copyright 2026 thebcd69 (BCD)); modified for Madeira 2026-12-26.
+// These portions are BCD Material; additional terms in LICENSE-BCD.md apply.
+
 // 2026-07-03 window-hosted Metal layer.
 //
 // The presenting CAMetalLayer must NOT be a SwiftUI-hosted view's backing
@@ -125,6 +129,79 @@ final class MetalHostView: UIView {
         }
     }
 }
+
+// MARK: - Pure Pencil rules
+
+/// What a touch, a long press or a squeeze of the Apple Pencil does.
+enum PencilAction: Equatable {
+    case none, radial, input(ControlAction)
+
+    /// A config value; nil when it is missing or not understood. `key` turns a key's name into its code.
+    init?(_ value: String?, key: (String) -> Int32?) {
+        guard let v = value?.lowercased(), !v.isEmpty else { return nil }
+        switch v {
+        case "none":         self = .none
+        case "radial":       self = .radial
+        case "mouse-left":   self = .input(.mouseLeft)
+        case "mouse-right":  self = .input(.mouseRight)
+        case "mouse-middle": self = .input(.mouseMiddle)
+        case "scroll-up":    self = .input(.scrollUp)
+        case "scroll-down":  self = .input(.scrollDown)
+        case "keyboard":     self = .input(.keyboardToggle)
+        default:
+            guard let vk = key(v) else { return nil }
+            self = .input(.key(vk))
+        }
+    }
+}
+
+/// One Pencil touch. Without a long press the button goes down at once. With one it waits: moving presses it where the
+/// tip came down, staying still runs the long press, and lifting first is a tap.
+struct PencilContact {
+    enum Phase { case idle, waiting, pressed, long }
+    enum Step: Equatable { case move(CGPoint), press, release, longPress, longRelease }
+    static let slop: CGFloat = 10
+    let hasLong: Bool
+    private(set) var phase = Phase.idle
+    private var start = CGPoint.zero
+
+    init(hasLong: Bool) { self.hasLong = hasLong }
+
+    mutating func began(at p: CGPoint) -> [Step] {
+        start = p
+        phase = hasLong ? .waiting : .pressed
+        return hasLong ? [.move(p)] : [.move(p), .press]
+    }
+    mutating func moved(to p: CGPoint) -> [Step] {
+        guard phase == .waiting else { return phase == .idle ? [] : [.move(p)] }
+        guard hypot(p.x - start.x, p.y - start.y) > Self.slop else { return [] }
+        phase = .pressed
+        return [.press, .move(p)]   // the pointer is still at the start
+    }
+    mutating func heldStill() -> [Step] {
+        guard phase == .waiting else { return [] }
+        phase = .long
+        return [.longPress]
+    }
+    mutating func ended(at p: CGPoint) -> [Step] {
+        switch phase {
+        case .idle:    return []
+        case .waiting: phase = .idle; return [.press, .release]
+        case .pressed: return [.move(p), .release]
+        case .long:    return [.move(p), .longRelease]
+        }
+    }
+    mutating func cancelled() -> [Step] {
+        defer { phase = .idle }
+        switch phase {
+        case .idle, .waiting: return []
+        case .pressed: return [.release]
+        case .long:    return [.longRelease]
+        }
+    }
+}
+
+// MARK: - The game view
 
 // SwiftUI-hosted placeholder: geometry + touch input only.
 final class MetalBackedView: UIView {
@@ -311,7 +388,7 @@ final class MetalBackedView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard let w = window else { return }   // detach: leave the host be
+        guard let w = window else { pencilLetGo(); return }   // detach: leave the host be
         MetalBackedView.keyboardTarget = self  // keyboard button targets the live view
         // SwiftUI ancestors attach gesture recognizers that can delay or
         // cancel raw touch delivery (double-tap timing is exactly what
@@ -325,6 +402,7 @@ final class MetalBackedView: UIView {
             }
             v = s.superview
         }
+        pencilLetGo()
         installPencilMouse()
         let host = MetalHostView.shared
         if host.superview !== w && !ExternalDisplay.active {
@@ -577,10 +655,15 @@ final class MetalBackedView: UIView {
     // ==================================================================
     // Apple Pencil as a mouse (madeira.cfg or a game's own config:
     // `pencil-mouse = 1`). Off by default.
-    //   Pencil touching the glass — already a left press/drag/release through
-    //                               the touch paths above, unchanged
-    //   Pencil hovering above it  — moves the pointer, no button pressed
-    //   Pencil Pro squeeze        — right click where the Pencil is
+    //   hovering     — moves the pointer, no button pressed
+    //   touching     — `pencil-press` (left button) held at the tip until it lifts
+    //   holding still — `pencil-long-press`, when one is set (PencilContact)
+    //   Pro squeeze  — `pencil-squeeze` (right button) held while squeezed
+    // The Pencil never takes the finger paths: those wait for a tap or a hold
+    // (Touch) or move the cursor by the finger's motion (Trackpad), so what a
+    // program drew under a drag was not where the tip was. Hover, drag, press
+    // and release all send the tip's own position, and the release is preceded
+    // by a move to where the tip lifted.
     // A hovering Pencil is told apart from a mouse or trackpad by its height
     // (UIHoverGestureRecognizer.zOffset > 0), the same test HardwareInput's
     // pointer hover uses to ignore it. Skipped in mouse-look (relative) mode,
@@ -588,17 +671,24 @@ final class MetalBackedView: UIView {
     // ==================================================================
     private var pencilMouseOn = false
     private var pencilHover: UIHoverGestureRecognizer?
-    private var pencilInteraction: UIPencilInteraction?
     private var pencilLastPoint: CGPoint?
+    private var pencilPress = PencilAction.input(.mouseLeft)
+    private var pencilLong = PencilAction.none
+    private var pencilSqueeze = PencilAction.input(.mouseRight)
+    private var pencilTouch: UITouch?
+    private var pencilContact = PencilContact(hasLong: false)
+    private var pencilContactStart: TimeInterval = 0
+    private var pencilContactID = 0
+    private var pencilSqueezing = false
 
-    /// Read at every attach, so a game's own `pencil-mouse` line applies to that game.
-    private static func pencilMouseWanted() -> Bool {
-        let v = MadeiraConfig.gameValue("pencil-mouse") ?? MadeiraConfig.get("pencil-mouse")
-        return ["1", "on", "true", "yes"].contains(v ?? "")
-    }
+    /// Read at every attach, so a game's own lines apply to that game.
+    private static func pencilOption(_ key: String) -> String? { MadeiraConfig.gameValue(key) ?? MadeiraConfig.get(key) }
 
     private func installPencilMouse() {
-        pencilMouseOn = Self.pencilMouseWanted()
+        pencilMouseOn = ["1", "on", "true", "yes"].contains(Self.pencilOption("pencil-mouse") ?? "")
+        pencilPress = PencilAction(Self.pencilOption("pencil-press"), key: IPadTestHooks.vk) ?? .input(.mouseLeft)
+        pencilLong = PencilAction(Self.pencilOption("pencil-long-press"), key: IPadTestHooks.vk) ?? .none
+        pencilSqueeze = PencilAction(Self.pencilOption("pencil-squeeze"), key: IPadTestHooks.vk) ?? .input(.mouseRight)
         if pencilHover == nil {
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(pencilHovered(_:)))
             addGestureRecognizer(hover)
@@ -606,10 +696,11 @@ final class MetalBackedView: UIView {
             let interaction = UIPencilInteraction()
             interaction.delegate = self
             addInteraction(interaction)
-            pencilInteraction = interaction
+            NotificationCenter.default.addObserver(self, selector: #selector(pencilLetGo),
+                                                   name: UIApplication.willResignActiveNotification, object: nil)
         }
         if pencilMouseOn {
-            LogStore.shared.log("[pencil] the Apple Pencil is a mouse (hover moves the pointer, squeeze: right click)")
+            LogStore.shared.log("[pencil] the Apple Pencil is a mouse: press=\(pencilPress) long=\(pencilLong) squeeze=\(pencilSqueeze)")
         }
     }
 
@@ -618,26 +709,137 @@ final class MetalBackedView: UIView {
         // Pencil only: mouse and trackpad hover have no height.
         guard #available(iOS 16.1, *), g.zOffset > 0 else { return }
         guard g.state == .began || g.state == .changed else { return }
-        let p = g.location(in: self)
-        pencilLastPoint = p
-        movePencilPointer(to: p)
+        guard pencilTouch == nil, pendingTapUp == nil else { return }   // a click still held back stays where it was made
+        movePencilPointer(to: g.location(in: self))
     }
 
     private func movePencilPointer(to p: CGPoint) {
+        pencilLastPoint = p
         let (x, y) = mapPoint(p)
-        if touchPointerMode { winios_cursor_move(x, y) }   // the drawn cursor follows the Pencil
-        if desktopMode {
-            postPointer(F_MOVE | F_ABS)                     // mapPoint left the cursor at (x, y)
-        } else {
-            postSurfacePointer(x, y, F_MOVE | F_ABS)
+        postSurfacePointer(x, y, F_MOVE | F_ABS)   // the drawn cursor follows it (winios_pointer)
+    }
+
+    /// Presses or lets go of `a`, where the pointer is. `source` keeps a squeeze and a touch on the same key apart.
+    private func pencilHold(_ a: PencilAction, _ down: Bool, _ source: String) {
+        switch a {
+        case .none: break
+        case .radial:
+            if down { pencilOpenRing() } else { TouchRingModel.shared.ended() }
+        case .input(.mouseLeft):   SharedHolds.button(down ? F_LDOWN : F_LUP, down, by: source)
+        case .input(.mouseRight):  SharedHolds.button(down ? F_RDOWN : F_RUP, down, by: source)
+        case .input(.mouseMiddle): SharedHolds.button(down ? F_MDOWN : F_MUP, down, by: source)
+        case .input(.key(let vk)): SharedHolds.key(vk, down, by: source)
+        case .input(let once):     if down { GestureZoneView.pulse(once, control: UUID()) }
         }
     }
 
-    fileprivate func pencilSqueezed(at hover: CGPoint?) {
-        guard pencilMouseOn, !InputSettings.shared.relative,
-              let p = hover ?? pencilLastPoint else { return }
-        pencilLastPoint = p
-        tmAbsoluteClick(down: F_RDOWN, up: F_RUP, at: p)
+    /// The layout's own radial menu, or a new one's inputs when it has none, around the tip.
+    private func pencilOpenRing() {
+        guard let p = pencilLastPoint, let window else { return }
+        let controls = TouchControlsModel.shared
+        // The ring is drawn with the touch controls: hidden, it would take touches unseen.
+        guard TouchRingModel.enabled, GestureZonesModel.enabled, controls.visible, !controls.editing,
+              !LibraryModel.shared.blocksGameplayTouch,
+              LibraryModel.shared.current != nil || window.bounds.width > window.bounds.height else {
+            LogStore.shared.log("[pencil] no radial menu: the touch controls are hidden")
+            return
+        }
+        TouchAutoHide.shared.shown()
+        var zone = GestureZonesModel.shared.zones.first { $0.ring != nil } ?? GestureZone()
+        if zone.ring == nil { zone.ring = RingSlot.defaults }
+        let at = convert(p, to: nil)
+        TouchRingModel.shared.began(at, zone: zone, in: window, around: at)
+    }
+
+    private func pencilRun(_ steps: [PencilContact.Step]) {
+        for step in steps {
+            switch step {
+            case .move(let p):
+                let action = pencilContact.phase == .long ? pencilLong : pencilPress
+                if action == .radial, TouchRingModel.shared.touch.isOpen { TouchRingModel.shared.moved(convert(p, to: nil)) }
+                else { movePencilPointer(to: p) }
+            case .press:       pencilHold(pencilPress, true, "pencil-touch")
+            case .release:     pencilHold(pencilPress, false, "pencil-touch")
+            case .longPress:   pencilHold(pencilLong, true, "pencil-touch")
+            case .longRelease: pencilHold(pencilLong, false, "pencil-touch")
+            }
+        }
+    }
+
+    /// Takes the Pencil's touch out of `touches`; nil when no finger is left for the paths below.
+    private func pencilFilter(_ touches: Set<UITouch>, _ phase: UITouch.Phase) -> Set<UITouch>? {
+        var mine = pencilTouch
+        if phase == .began, pencilTouch == nil, pencilMouseOn, !InputSettings.shared.relative,
+           let t = touches.first(where: { $0.type == .pencil }) {
+            pencilTouch = t
+            mine = t
+            pencilContactStart = t.timestamp
+            pencilContact = PencilContact(hasLong: pencilLong != .none)
+            HardwareInput.shared.setTouchCursor(false)
+            pencilRun(pencilContact.began(at: t.location(in: self)))
+            pencilContactID += 1
+            let id = pencilContactID
+            if pencilLong != .none {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self, self.pencilContactID == id, self.pencilTouch != nil else { return }
+                    self.pencilRun(self.pencilContact.heldStill())
+                }
+            }
+        } else if let t = pencilTouch, touches.contains(t) {
+            let p = t.location(in: self)
+            switch phase {
+            case .moved: pencilRun(pencilContact.moved(to: p))
+            case .ended:
+                let tap = pencilContact.phase == .waiting
+                // A quick touch keeps its button down for the shortest time a tap does (tap-click-hold).
+                let quick = tap || (pencilPress != .radial && pencilContact.phase == .pressed
+                                    && t.timestamp - pencilContactStart < Self.tapClickHold())
+                pencilTouch = nil
+                if quick, pencilPress != .radial {
+                    movePencilPointer(to: p)
+                    let press = pencilPress
+                    pressAndRelease(down: { if tap { $0.pencilHold(press, true, "pencil-touch") } },
+                                    up: { $0.pencilHold(press, false, "pencil-touch") })
+                } else { pencilRun(pencilContact.ended(at: p)) }
+            default:
+                pencilLetGo()
+            }
+        }
+        let rest = touches.filter { $0 !== mine }
+        return rest.isEmpty ? nil : rest
+    }
+
+    /// The touch was taken away, the app is being left or the view is going: nothing stays down.
+    @objc private func pencilLetGo() {
+        if pencilTouch != nil {
+            pencilTouch = nil
+            let radial = (pencilContact.phase == .long ? pencilLong : pencilPress) == .radial
+            if radial, pencilContact.phase != .waiting { TouchRingModel.shared.cancel() } else { pencilRun(pencilContact.cancelled()) }
+        }
+        if pencilSqueezing { pencilSqueezing = false; pencilHold(pencilSqueeze, false, "pencil-squeeze") }
+    }
+
+    fileprivate func pencilSqueezed(_ phase: UIPencilInteraction.Phase, at hover: CGPoint?) {
+        if phase == .ended || phase == .cancelled {
+            guard pencilSqueezing else { return }
+            pencilSqueezing = false
+            pencilHold(pencilSqueeze, false, "pencil-squeeze")
+            return
+        }
+        guard phase == .began, !pencilSqueezing, pencilMouseOn, !InputSettings.shared.relative,
+              !LibraryModel.shared.blocksGameplayTouch, let p = hover ?? pencilLastPoint else { return }
+        flushTapUp()
+        if pencilSqueeze == .radial {
+            // Left open for a tap; a second squeeze closes it.
+            if TouchRingModel.shared.touch.isOpen { TouchRingModel.shared.cancel(); return }
+            pencilLastPoint = p
+            pencilOpenRing()
+            TouchRingModel.shared.ended()
+            return
+        }
+        movePencilPointer(to: p)
+        pencilSqueezing = true
+        pencilHold(pencilSqueeze, true, "pencil-squeeze")
     }
 
     private func touchModeBegan(_ touches: Set<UITouch>) {
@@ -954,7 +1156,7 @@ final class MetalBackedView: UIView {
     }
     private func activeTouches(_ event: UIEvent?) -> [UITouch] {
         // This view's own fingers: allTouches also holds those on the on-screen controls (another window).
-        (TouchPadRelease.on ? event?.touches(for: self) ?? [] : event?.allTouches ?? []).filter { $0.phase != .ended && $0.phase != .cancelled }
+        (TouchPadRelease.on ? event?.touches(for: self) ?? [] : event?.allTouches ?? []).filter { $0.phase != .ended && $0.phase != .cancelled && $0 !== pencilTouch }
     }
 
     // Direct touches that began while TouchMouseGate was suppressing stay
@@ -987,7 +1189,7 @@ final class MetalBackedView: UIView {
         touchAccel = MadeiraConfig.flag("MADEIRA_TOUCH_ACCEL", fallback: false)   // (touch-look-speed)
         flushTapUp()   // tap-click-hold: a new finger never moves a held click
         if HardwareInput.shared.interceptTouches(touches, event, .began) { return }
-        guard let touches = tmgFilter(touches, .began) else { return }
+        guard let fingers = pencilFilter(touches, .began), let touches = tmgFilter(fingers, .began) else { return }
         if touchPointerMode { HardwareInput.shared.setTouchCursor(false); touchModeBegan(touches); return }
         guard desktopMode else {
             guard let t = directBegan(touches) else { return }   // (hunt-game-fingers)
@@ -1062,7 +1264,7 @@ final class MetalBackedView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if HardwareInput.shared.interceptTouches(touches, event, .moved) { return }
-        guard let touches = tmgFilter(touches, .moved) else { return }
+        guard let fingers = pencilFilter(touches, .moved), let touches = tmgFilter(fingers, .moved) else { return }
         if touchPointerMode { touchModeMoved(touches, event); return }
         guard desktopMode else {
             if let d = directRelTouch { if touches.contains(d) { directRelativeMove(d) }; return }
@@ -1147,7 +1349,7 @@ final class MetalBackedView: UIView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if HardwareInput.shared.interceptTouches(touches, event, .ended) { return }
-        guard let touches = tmgFilter(touches, .ended) else { return }
+        guard let fingers = pencilFilter(touches, .ended), let touches = tmgFilter(fingers, .ended) else { return }
         if touchPointerMode { touchModeEnded(touches, event); return }
         guard desktopMode else {
             guard let t = directTouch(touches, lifted: true) else { return }   // (hunt-game-fingers)
@@ -1202,7 +1404,7 @@ final class MetalBackedView: UIView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if HardwareInput.shared.interceptTouches(touches, event, .cancelled) { return }
-        guard let touches = tmgFilter(touches, .cancelled) else { return }
+        guard let fingers = pencilFilter(touches, .cancelled), let touches = tmgFilter(fingers, .cancelled) else { return }
         if touchPointerMode { touchModeCancelled(touches); return }
         guard desktopMode else {
             guard let t = directTouch(touches, lifted: true) else { return }   // (hunt-game-fingers)
@@ -1227,9 +1429,7 @@ final class MetalBackedView: UIView {
 /// Apple Pencil Pro squeeze (see "Apple Pencil as a mouse" in MetalBackedView).
 extension MetalBackedView: UIPencilInteractionDelegate {
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
-        // One right click per squeeze, on release.
-        guard squeeze.phase == .ended else { return }
-        pencilSqueezed(at: squeeze.hoverPose?.location)
+        pencilSqueezed(squeeze.phase, at: squeeze.hoverPose?.location)
     }
 }
 
@@ -5740,10 +5940,12 @@ final class TouchControlsModel: ObservableObject {
 
     @Published var controls: [TouchControl] = [] { didSet { save() } }
     @Published var visible = true               { didSet { save() } }
-    @Published var snapToGrid = false
+    @Published var editor = TouchControlEditState()
     @Published var hapticsEnabled = true        { didSet { save(); saveHaptics() } }
     @Published var editing = false {            // transient, never persisted
         didSet {
+            editor.cancelGestures()
+            selected = nil
             // ml1970: an ended edit is written back to the custom layout it came from.
             if !oldValue && editing { editBaseline = controls; editZoneBaseline = GestureZonesModel.shared.zones }
             if oldValue && !editing {
@@ -5753,7 +5955,24 @@ final class TouchControlsModel: ObservableObject {
             }
         }
     }
-    @Published var selected: UUID?              // transient
+    @Published var selected: UUID? {           // legacy single-selection entry points
+        didSet { editor.select(selected.map { [$0] } ?? [], controls: controls) }
+    }
+
+    func selectMany(_ ids: Set<UUID>) {
+        let valid = ids.intersection(Set(controls.map(\.id)))
+        selected = valid.count == 1 ? valid.first : nil
+        editor.select(valid, controls: controls)
+    }
+
+    func resizeSelection(to average: Double) {
+        let chosen = controls.filter { editor.selection.contains($0.id) && $0.locked != true }
+        guard !chosen.isEmpty, average.isFinite else { return }
+        let before = chosen.map(\.scale).reduce(0, +) / Double(chosen.count)
+        guard before > 0 else { return }
+        controls = TouchControlEditState.resized(controls,
+            scales: Dictionary(uniqueKeysWithValues: chosen.map { ($0.id, $0.scale) }), factor: average / before)
+    }
     /// ml1970: the named layout (TouchControlPresets.swift) these controls were
     /// loaded from; nil for controls no layout holds.
     @Published var layoutID: String?            { didSet { save() } }
@@ -6064,8 +6283,11 @@ struct TouchControlsOverlay: View {
     @ObservedObject private var library = LibraryModel.shared
     @ObservedObject private var zones = GestureZonesModel.shared
     @ObservedObject private var autoHide = TouchAutoHide.shared
-    @State private var pinchBase: Double?
     @GestureState private var pinching = false   // (hunt-game-fingers)
+    @GestureState private var selecting = false
+    @State private var marquee: CGRect?
+    @State private var canvasStart: CGPoint?
+    @State private var selectionWasPinched = false
 
     var body: some View {
         GeometryReader { geo in
@@ -6094,7 +6316,7 @@ struct TouchControlsOverlay: View {
                 if landscape && !(library.enabled && !session && !m.editing) {
                     if m.editing {
                         Color.clear.contentShape(editorCanvas(geo.size, top: geo.safeAreaInsets.top))
-                            .onTapGesture { m.selected = nil; zones.selected = nil }
+                            .gesture(emptySpaceSelection(geo.size))
                     }
                     if (m.visible || m.editing) && !library.blocksGameplayTouch && !(autoHide.hidden && !m.editing) {
                         if GestureZonesModel.enabled {
@@ -6106,7 +6328,10 @@ struct TouchControlsOverlay: View {
                         }
                     }
                     if session && !m.editing { LibraryHUD() } else { topBar(top: geo.safeAreaInsets.top) }
-                    if m.editing, let i = m.index(of: m.selected) {
+                    if m.editing { selectionGuides(geo.size) }
+                    if m.editing, m.editor.selection.count > 1 {
+                        GroupMappingPanel(screen: geo.size)
+                    } else if m.editing, let i = m.index(of: m.selected) {
                         MappingPanel(control: m.controls[i], screen: geo.size).id(m.controls[i].id)
                     } else if m.editing, let i = zones.index(of: zones.selected) {
                         GestureZonePanel(zone: zones.zones[i], screen: geo.size)
@@ -6115,24 +6340,39 @@ struct TouchControlsOverlay: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             .contentShape(Rectangle())
-            .gesture(scalePinch, including: m.editing ? .all : .subviews)
+            // A button's zero-distance drag must not prevent two fingers from pinching it.
+            .simultaneousGesture(scalePinch, including: m.editing ? .all : .subviews)
             // (hunt-game-fingers) A cancelled pinch has no onEnded; its @GestureState goes back all the same.
-            .onChange(of: pinching) { _, on in if !on, HuntGameFingers.on { pinchBase = nil; zones.pinch(nil) } }
+            .onChange(of: pinching) { _, on in
+                if on { marquee = nil; selectionWasPinched = true }
+                else { m.editor.endPinch(); zones.pinch(nil) }
+            }
+            .onChange(of: selecting) { _, on in if !on { marquee = nil; canvasStart = nil } }
             .onAppear { applyDefaultLayout(geo); configureGamepad(landscape: landscape) }
-            .onChange(of: geo.size) { _, _ in applyDefaultLayout(geo); configureGamepad(landscape: landscape) }
-            .onChange(of: m.controls) { _, _ in configureGamepad(landscape: landscape) }
+            .onChange(of: geo.size) { _, _ in
+                marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
+                applyDefaultLayout(geo); configureGamepad(landscape: landscape)
+            }
+            .onChange(of: m.controls) { _, controls in
+                let valid = m.editor.selection.intersection(Set(controls.map(\.id)))
+                if valid != m.editor.selection { m.selectMany(valid) }
+                configureGamepad(landscape: landscape)
+            }
             .onChange(of: m.visible) { _, _ in configureGamepad(landscape: landscape) }
             .onChange(of: zones.padZoneIDs) { _, _ in configureGamepad(landscape: landscape) }
             .onChange(of: m.selected) { _, new in if new != nil { zones.selected = nil } }
-            .onChange(of: m.editing) { _, _ in configureGamepad(landscape: landscape) }
+            .onChange(of: m.editor.selection) { _, ids in if !ids.isEmpty { zones.selected = nil } }
+            .onChange(of: m.editing) { _, _ in marquee = nil; configureGamepad(landscape: landscape) }
             .onChange(of: library.blocksGameplayTouch) { _, _ in autoHide.shown(); configureGamepad(landscape: landscape) }
             .onChange(of: m.slideBetweenButtons) { _, _ in TouchControlsHost.cancelSlides() }
             .onChange(of: m.sizeScale) { _, _ in TouchControlsHost.cancelSlides() }
             .onChange(of: autoHide.hidden) { _, hidden in if hidden { TouchControlsHost.cancelSlides() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
                 TouchControlsHost.cancelSlides()
             }
             .onDisappear {
+                marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
                 TouchControlsHost.cancelSlides()
                 GamepadInput.shared.configureTouch(controls: [])
                 TouchMouseGate.padOverlay = false
@@ -6158,7 +6398,9 @@ struct TouchControlsOverlay: View {
         // The open panel's place comes from the same arithmetic that places it,
         // not from a measured frame: publishing a measured frame back into the
         // model re-rendered the whole overlay from inside its own layout.
-        if let i = m.index(of: m.selected) {
+        if m.editor.selection.count > 1 {
+            area = area.subtracting(Path(GroupMappingPanel.frame(screen: screen).insetBy(dx: -4, dy: -4)))
+        } else if let i = m.index(of: m.selected) {
             area = area.subtracting(Path(MappingPanel.frame(control: m.controls[i], screen: screen)
                 .insetBy(dx: -4, dy: -4)))
         } else if GestureZonesModel.enabled, let i = zones.index(of: zones.selected) {
@@ -6175,6 +6417,56 @@ struct TouchControlsOverlay: View {
             for zone in zones.zones { area = area.subtracting(Path(zone.rect(in: screen))) }
         }
         return area
+    }
+
+    private func emptySpaceSelection(_ screen: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($selecting) { _, on, _ in on = true }
+            .onChanged { value in
+                if canvasStart != value.startLocation {
+                    canvasStart = value.startLocation; marquee = nil; selectionWasPinched = false
+                }
+                guard m.editing, !pinching, !m.editor.pinching else {
+                    marquee = nil; selectionWasPinched = true; return
+                }
+                guard !selectionWasPinched else { return }
+                let a = value.startLocation, b = value.location
+                guard hypot(b.x - a.x, b.y - a.y) > 5 else { return }
+                marquee = CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                 width: abs(b.x - a.x), height: abs(b.y - a.y))
+            }
+            .onEnded { _ in
+                defer { marquee = nil; canvasStart = nil }
+                guard m.editing, !pinching, !m.editor.pinching, !selectionWasPinched else { return }
+                if let rect = marquee {
+                    m.selectMany(TouchControlEditState.selected(in: rect, controls: m.controls,
+                        screen: screen, sizeScale: m.sizeScale))
+                } else { dismissSelection() }
+                zones.selected = nil
+            }
+    }
+
+    private func dismissSelection() { m.selected = nil; zones.selected = nil }
+
+    private func selectionGuides(_ screen: CGSize) -> some View {
+        ZStack {
+            if let x = m.editor.alignmentX {
+                Rectangle().fill(.white.opacity(0.7)).frame(width: 1, height: screen.height)
+                    .position(x: x, y: screen.height / 2)
+            }
+            if let y = m.editor.alignmentY {
+                Rectangle().fill(.white.opacity(0.7)).frame(width: screen.width, height: 1)
+                    .position(x: screen.width / 2, y: y)
+            }
+            if let rect = marquee {
+                Rectangle().fill(.white.opacity(0.1))
+                    .overlay(Rectangle().stroke(.white.opacity(0.9), lineWidth: 1))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+            }
+        }
+        .frame(width: screen.width, height: screen.height)
+        .allowsHitTesting(false)
     }
 
     /// Every control in ONE GlassEffectContainer: on iOS 26 the system merges
@@ -6271,10 +6563,6 @@ struct TouchControlsOverlay: View {
                 }
             }
             if m.editing {
-                glassButton(m.snapToGrid ? "circle.grid.2x2.fill" : "circle.grid.2x2") {
-                    m.snapToGrid.toggle()
-                }
-                .transition(.opacity.combined(with: .scale))
                 glassButton(m.hapticsEnabled ? "iphone.radiowaves.left.and.right" : "iphone.slash") {
                     m.hapticsEnabled.toggle()
                 }
@@ -6302,18 +6590,18 @@ struct TouchControlsOverlay: View {
         .animation(.easeInOut(duration: 0.22), value: m.editing)
     }
 
-    /// Pinch anywhere scales the SELECTED control. With nothing selected it does
-    /// nothing rather than guessing which one you meant.
+    /// Pinch anywhere scales the selection from its gesture-start sizes.
     private var scalePinch: some Gesture {
         MagnificationGesture()
             .updating($pinching) { _, on, _ in on = true }
             .onChanged { v in
                 if m.editing, zones.selected != nil { zones.pinch(Double(v)); return }
-                guard m.editing, let i = m.index(of: m.selected), m.controls[i].locked != true else { return }
-                if pinchBase == nil { pinchBase = m.controls[i].scale }
-                m.controls[i].scale = min(max((pinchBase ?? 1) * Double(v), 0.5), 3.0)
+                guard m.editing else { return }
+                marquee = nil
+                let updated = m.editor.pinch(Double(v), controls: m.controls)
+                if updated != m.controls { m.controls = updated }
             }
-            .onEnded { _ in pinchBase = nil; zones.pinch(nil) }
+            .onEnded { _ in m.editor.endPinch(); zones.pinch(nil) }
     }
 
     private func glassButton(_ system: String, dim: Bool = false,
@@ -6423,14 +6711,48 @@ extension ControlAction {
     }
 }
 
+/// The existing editor's compact size row, for a selection. No extra toolbar mode.
+struct GroupMappingPanel: View {
+    let screen: CGSize
+    @ObservedObject private var m = TouchControlsModel.shared
+
+    static func frame(screen: CGSize) -> CGRect {
+        let width = min(340, max(0, screen.width - 32))
+        return CGRect(x: (screen.width - width) / 2, y: 78, width: width, height: 96)
+    }
+
+    var body: some View {
+        let chosen = m.controls.filter { m.editor.selection.contains($0.id) && $0.locked != true }
+        let average = chosen.isEmpty ? 1 : chosen.map(\.scale).reduce(0, +) / Double(chosen.count)
+        let rect = Self.frame(screen: screen)
+        VStack(spacing: 8) {
+            Text("\(m.editor.selection.count) selected").font(.subheadline)
+            HStack(spacing: 8) {
+                Text("Size").font(.subheadline)
+                Slider(value: Binding(get: { average }, set: { m.resizeSelection(to: $0) }), in: 0.5...3)
+                    .disabled(chosen.isEmpty)
+                    .accessibilityLabel("Selected controls size")
+                Text("\(Int((average * 100).rounded()))%")
+                    .font(.subheadline.monospacedDigit()).frame(width: 52, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 12)
+        .foregroundStyle(.white)
+        .frame(width: rect.width, height: rect.height)
+        .background(GlassShape())
+        .contentShape(Rectangle())
+        .position(x: rect.midX, y: rect.midY)
+    }
+}
+
 struct TouchControlButton: View {
     let control: TouchControl
     let screen: CGSize
     @ObservedObject private var m = TouchControlsModel.shared
     @AppStorage(TouchControlStyle.key) private var style = "glass"
     @State private var isDown = false
-    @State private var dragBase: CGPoint?
     @State private var dragStart: CGPoint?   // (hunt-game-fingers)
+    @GestureState private var editorDragging = false
     @State private var stickDir: Int = -1
     @State private var padVector = CGSize.zero
     /// When the current press went down, and the action whose release is being
@@ -6596,7 +6918,7 @@ struct TouchControlButton: View {
     private var diameter: CGFloat { TouchControlsModel.diameter(control) }
     private var size: CGSize { TouchControlsModel.size(control) }
     private var isStick: Bool { control.action.stickKeys != nil || control.action.isPadStick || control.action.isPadDpad8 }
-    private var isSelected: Bool { m.editing && m.selected == control.id }
+    private var isSelected: Bool { m.editing && m.editor.selection.contains(control.id) }
 
     /// The resting outline and the edit-mode selection ring, in the shape the
     /// control actually has.
@@ -6709,7 +7031,7 @@ struct TouchControlButton: View {
         // ml646: the springy knob, same curve as the portrait pad overlay.
         .animation(.spring(response: 0.22, dampingFraction: 0.58), value: stickDir)
         .overlay(alignment: .topTrailing) {
-            if isSelected && control.locked != true && !MappingPanel.higEnabled {
+            if isSelected && m.editor.selection.count == 1 && control.locked != true && !MappingPanel.higEnabled {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     m.controls.removeAll { $0.id == control.id }
@@ -6767,18 +7089,30 @@ struct TouchControlButton: View {
         .onChange(of: control.action) { _, _ in GyroTouchGate.shared.set(control.id, false) }
         .position(x: CGFloat(control.nx) * screen.width,
                   y: CGFloat(control.ny) * screen.height)
+        .onChange(of: editorDragging) { _, on in
+            if !on {
+                dragStart = nil
+                m.editor.endDrag(control.id, moved: true, controls: m.controls)
+            }
+        }
         .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($editorDragging) { _, on, _ in on = true }
                 .onChanged { v in
                     if m.editing {
-                        m.selected = control.id
-                        guard control.locked != true, let i = m.index(of: control.id) else { return }
                         // (hunt-game-fingers) A cancelled drag has no onEnded: a drag from another point starts anew.
-                        if HuntGameFingers.on, dragStart != v.startLocation { dragStart = v.startLocation; dragBase = nil }
-                        if dragBase == nil { dragBase = CGPoint(x: control.nx, y: control.ny) }
-                        let b = dragBase ?? .zero
-                        m.controls[i].nx = min(max(b.x + Double(v.translation.width  / screen.width),  0.03), 0.97)
-                        m.controls[i].ny = min(max(b.y + Double(v.translation.height / screen.height), 0.03), 0.97)
+                        if dragStart != v.startLocation {
+                            m.editor.endDrag(control.id, moved: true, controls: m.controls)
+                            dragStart = v.startLocation
+                            m.editor.beginDrag(control.id, controls: m.controls)
+                            if m.editor.selection == [control.id], m.selected != control.id {
+                                m.selected = control.id
+                                m.editor.beginDrag(control.id, controls: m.controls)
+                            }
+                        }
+                        let updated = m.editor.drag(control.id, controls: m.controls, delta: v.translation,
+                            screen: screen, sizeScale: m.sizeScale)
+                        if updated != m.controls { m.controls = updated }
                     } else if TouchPadRelease.on, UIApplication.shared.applicationState != .active {
                         // The app is being left: a drag step now would press again with no lift to follow.
                     } else if let q = control.action.stickKeys {
@@ -6795,16 +7129,14 @@ struct TouchControlButton: View {
                         dragMouse(v.translation)
                     }
                 }
-                .onEnded { _ in
-                    dragBase = nil; dragStart = nil
+                .onEnded { value in
+                    dragStart = nil
                     if m.editing {
-                        guard let i = m.index(of: control.id) else { return }
-                        if m.snapToGrid {
-                            let step: Double = 0.02
-                            let snappedX = (m.controls[i].nx / step).rounded() * step
-                            let snappedY = (m.controls[i].ny / step).rounded() * step
-                            m.controls[i].nx = min(max(snappedX, 0.03), 0.97)
-                            m.controls[i].ny = min(max(snappedY, 0.03), 0.97)
+                        let before = m.editor.selection
+                        m.editor.endDrag(control.id,
+                            moved: hypot(value.translation.width, value.translation.height) > 5, controls: m.controls)
+                        if m.editor.selection != before, m.editor.selection.count == 1 {
+                            m.selected = m.editor.selection.first
                         }
                     } else if let q = control.action.stickKeys {
                         applyStick(-1, q)          // release every held direction
