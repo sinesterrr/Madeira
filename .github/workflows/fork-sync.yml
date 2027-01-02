@@ -74,18 +74,27 @@ jobs:
             printf '%s\n' "$conflict_files" > "$RUNNER_TEMP/fork-sync-conflict-files.txt"
             git diff --no-color --diff-filter=U > "$RUNNER_TEMP/fork-sync-conflicts.diff" || true
             git merge --abort
-            git merge --no-edit -X ours upstream/main
+            git merge --no-commit --no-ff -X ours upstream/main
           elif [ "$merge_rc" -ne 0 ]; then
             echo "Upstream merge failed without conflicts:" >&2
             cat "$RUNNER_TEMP/fork-sync-merge.log" >&2
             git merge --abort || true
             exit "$merge_rc"
-          else
-            git commit --no-edit
           fi
+          # The Actions GITHUB_TOKEN cannot push workflow file changes. Keep the
+          # fork's .github/workflows tree in the merge result so upstream edits to
+          # build.yml never block the push; the fork builds with fork-build.yml.
+          skipped_workflows=false
+          if ! git diff --cached --quiet "$before" -- .github/workflows; then
+            skipped_workflows=true
+            git rm -r --cached --ignore-unmatch .github/workflows >/dev/null
+            rm -rf .github/workflows
+            git checkout "$before" -- .github/workflows
+          fi
+          git commit --no-edit
           after="$(git rev-parse HEAD)"
           git push origin main
-          echo "merged upstream main: $before -> $after (conflicts: $had_conflicts)"
+          echo "merged upstream main: $before -> $after (conflicts: $had_conflicts, kept fork workflows: $skipped_workflows)"
           {
             echo "changed=true"
             echo "conflicts=$had_conflicts"
