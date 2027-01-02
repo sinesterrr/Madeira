@@ -696,9 +696,10 @@ builds only the app stage:
 
 ## Native Autofix (2026-12-28)
 
-Fork-only native Swift feature in `app/Madeira/SwiftAutofix/` (no dylib): Settings >
-Autofix connects a T3 Connect bearer token + fixed thread, sends `AUTOFIX_ACTION`
-commands for the selected game, and replies with `AUTOFIX_TOOL_RESULT`; the thread
+Fork-only native Swift feature in `app/Madeira/SwiftAutofix/` (no dylib). It is opened
+from the **Luaing** tab (Autofix card + toolbar wand button -> `AutofixSettingsSheet`),
+not from Settings. Autofix connects a T3 Connect bearer token + fixed thread, sends
+`AUTOFIX_ACTION` commands for the selected game, and replies with `AUTOFIX_TOOL_RESULT`; the thread
 can launch/stop/wait games, screenshot, read logs, browse/search/read/upload game files,
 and edit per-game or global config. Game files only under `drive_c`; engine/Wine/FEX/DXMT
 files are never touched.
@@ -711,16 +712,20 @@ and config/global config lines. Applying backs originals up to
 T3 test loop: commit+push the autofix, send `refresh_autofixes`/`apply_autofix`, test,
 then `remove_autofix` to revert phone files before publishing the final autofix.
 
-Upstream hooks are `SettingsPages.swift` (Autofix page + own group so Help stays
-`.logs, .advanced`), `project.pbxproj` (5 flat `SwiftAutofix/<file>.swift` refs), and
-one `MadeiraApp.swift` `.onAppear` call to `AutofixCenter.shared.resumeIfEnabled()` so
-an enabled session reconnects after an app restart.
+Upstream hooks are `LuaingViews.swift` (Autofix card + toolbar button + sheet),
+`project.pbxproj` (5 flat `SwiftAutofix/<file>.swift` refs), and one `MadeiraApp.swift`
+`.onAppear` call to `AutofixCenter.shared.resumeIfEnabled()` so an enabled session
+reconnects after an app restart. Settings no longer has an Autofix page.
 
-`Start Autofix` only connects/polls and keeps the app alive in the background through
-`SteamDownloadBackground(source: "Autofix", suffix: "autofix")` (iOS 26 notch continued
-processing + BackgroundRun audio fallback). `Send begin fixing message` is a separate
-manual button; restart/reconnect never sends `[MADEIRA_AUTOFIX_START]`. The T3 thread
-cursor is persisted per thread in UserDefaults, so restarting resumes without skipping
-new `AUTOFIX_ACTION`s or replaying old ones. The full agent guide for T3 is
+`Start Autofix` (or `Save & Connect`) only connects/polls and persists the running state
+(`AutofixSettings.enabled`); closing and reopening Madeira resumes polling automatically
+(transient connection failures retry instead of turning Autofix off). It keeps the app
+alive in the background through `SteamDownloadBackground(source: "Autofix", suffix:
+"autofix")` (iOS 26 notch continued processing + BackgroundRun audio fallback).
+`Stop Autofix` stops polling, clears the saved running state and ends the background
+activity while keeping the token, thread and selected game. `Send begin fixing message`
+is a separate manual button; restart/reconnect never sends `[MADEIRA_AUTOFIX_START]`.
+The T3 thread cursor is persisted per thread in UserDefaults, so restarting resumes
+without skipping new `AUTOFIX_ACTION`s or replaying old ones. The full agent guide for T3 is
 `autofix/AGENTS.md` (hard rule: never change engine/Wine/FEX/DXMT; fix game files/config).
 `autofix/index.json` is the empty catalog until T3 publishes a game autofix.

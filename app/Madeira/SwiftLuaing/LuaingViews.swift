@@ -11,10 +11,12 @@ import Darwin
 struct LuaingRootView: View {
     @ObservedObject private var store = LuaingStore.shared
     @ObservedObject private var steam = SteamOwnedLibrary.shared
+    @ObservedObject private var autofix = AutofixCenter.shared
     @State private var selectedGame: LuaingSearchResult?
     @State private var code = ""
     @State private var showSettings = false
     @State private var showFixes = false
+    @State private var showAutofix = false
 
     var body: some View {
         NewLookScrollPage(refresh: { await store.searchNow(); await store.refreshAddedGames(force: true) }) { _ in
@@ -24,6 +26,7 @@ struct LuaingRootView: View {
                 } else {
                     signInCard
                 }
+                autofixCard
                 if store.signedIn && !store.addedIDs.isEmpty {
                     HStack(spacing: 8) {
                         Button {
@@ -100,12 +103,19 @@ struct LuaingRootView: View {
         .sheet(isPresented: $showFixes) {
             LuaingFixesView()
         }
+        .sheet(isPresented: $showAutofix) {
+            AutofixSettingsSheet()
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { showFixes = true } label: {
                     Image(systemName: "wrench.and.screwdriver")
                 }
                 .accessibilityLabel("Luaing Fixes")
+                Button { showAutofix = true } label: {
+                    Image(systemName: "wand.and.stars")
+                }
+                .accessibilityLabel("Autofix")
                 Button { showSettings = true } label: {
                     Image(systemName: "gearshape")
                 }
@@ -118,6 +128,41 @@ struct LuaingRootView: View {
 
     private var trimmedQuery: String {
         store.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var autofixCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "wand.and.stars")
+                    .foregroundStyle(.purple)
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Autofix").font(.headline)
+                    Text(autofix.statusText)
+                        .font(.caption)
+                        .foregroundStyle(autofix.lastError == nil ? Color.secondary : Color.red)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                Button("Open Autofix") { showAutofix = true }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                if autofix.enabled {
+                    Button(role: .destructive) {
+                        autofix.stopAutofix()
+                    } label: {
+                        Label("Stop Autofix", systemImage: "stop.circle")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(12)
+        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var emptyIntro: some View {

@@ -34,6 +34,7 @@ final class AutofixCenter: ObservableObject {
     private var heartbeat = 0
 
     private init() {
+        if AutofixSettings.enabled { statusText = "Resuming Autofix…" }
         refreshAppliedState()
         background.attach(
             active: { [weak self] in self?.polling == true },
@@ -48,16 +49,25 @@ final class AutofixCenter: ObservableObject {
         guard AutofixSettings.enabled, !polling else { return }
         enabled = true
         backgroundPaused = false
+        AutofixLog.event("resuming saved Autofix session")
         startPolling()
     }
 
-    func disconnect() {
+    /// Stop watching T3 and forget the running state so the next launch does not
+    /// auto-resume. The saved token, thread and selected game stay in place.
+    func stopAutofix() {
         enabled = false
         AutofixSettings.enabled = false
+        backgroundPaused = false
         stopPolling()
-        statusText = "Autofix is off."
+        statusText = "Autofix stopped."
         lastError = nil
-        AutofixLog.event("bridge disabled")
+        logActivity("Stopped Autofix.")
+        AutofixLog.event("stopped by user")
+    }
+
+    func disconnect() {
+        stopAutofix()
     }
 
     func selectGame(_ id: String) {
@@ -76,8 +86,13 @@ final class AutofixCenter: ObservableObject {
 
     func clearToken() {
         AutofixKeyStore.delete()
+        enabled = false
+        AutofixSettings.enabled = false
+        backgroundPaused = false
+        stopPolling()
         lastError = nil
-        statusText = connected ? "Token removed. Reconnect with a new token." : "Token removed."
+        statusText = "Token removed."
+        AutofixLog.event("token cleared")
     }
 
     func tokenSaved() -> Bool {
@@ -145,6 +160,8 @@ final class AutofixCenter: ObservableObject {
         backgroundPaused = false
         connected = false
         lastError = nil
+        enabled = true
+        AutofixSettings.enabled = true
         statusText = "Connecting to T3…"
         AutofixLog.event("bridge enabled")
         startBackgroundKeepAlive()
@@ -210,32 +227,42 @@ final class AutofixCenter: ObservableObject {
             pollTask = nil
         }
         let newClient = AutofixT3Client(endpoint: endpoint, token: token)
-        do {
-            let page = try await newClient.validateThread(threadID)
-            guard polling else { return }
-            client = newClient
-            threadTitle = page.title
-            connected = true
-            if let saved = AutofixSettings.cursor(for: threadID), saved >= 0, saved <= page.nextPosition {
-                lastPosition = saved
-            } else {
-                lastPosition = page.nextPosition
-                AutofixSettings.setCursor(page.nextPosition, for: threadID)
+        var connectedOnce = false
+        while polling && !Task.isCancelled && !connectedOnce {
+            do {
+                let page = try await newClient.validateThread(threadID)
+                guard polling, !Task.isCancelled else { return }
+                client = newClient
+                threadTitle = page.title
+                connected = true
+                if let saved = AutofixSettings.cursor(for: threadID), saved >= 0, saved <= page.nextPosition {
+                    lastPosition = saved
+                } else {
+                    lastPosition = page.nextPosition
+                    AutofixSettings.setCursor(page.nextPosition, for: threadID)
+                }
+                statusText = "Connected to T3 thread."
+                logActivity("Connected to T3 thread: \(page.title.isEmpty ? threadID : page.title)")
+                AutofixLog.event("watching T3 thread")
+                lastError = nil
+                connectedOnce = true
+            } catch {
+                guard polling, !Task.isCancelled else { return }
+                if isThreadGone(error) {
+                    fail("T3 thread is gone: \(error.localizedDescription)")
+                    return
+                }
+                if isUnauthorized(error) {
+                    fail("T3 token rejected: \(error.localizedDescription)")
+                    return
+                }
+                lastError = "T3 connection error: \(error.localizedDescription)"
+                statusText = "Reconnecting to T3…"
+                AutofixLog.event("connect error: \(error.localizedDescription)")
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
-            statusText = "Connected to T3 thread."
-            logActivity("Connected to T3 thread: \(page.title.isEmpty ? threadID : page.title)")
-            AutofixLog.event("watching T3 thread")
-        } catch {
-            guard polling else { return }
-            if isThreadGone(error) {
-                fail("T3 thread is gone: \(error.localizedDescription)")
-            } else if isUnauthorized(error) {
-                fail("T3 token rejected: \(error.localizedDescription)")
-            } else {
-                fail("T3 connection failed: \(error.localizedDescription)")
-            }
-            return
         }
+        guard polling, !Task.isCancelled else { return }
 
         while polling && !Task.isCancelled {
             heartbeatKeepAlive()

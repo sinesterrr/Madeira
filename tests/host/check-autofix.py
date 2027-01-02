@@ -18,6 +18,9 @@ agents_path = root / 'autofix/AGENTS.md'
 readme = readme_path.read_text() if readme_path.exists() else ''
 agents = agents_path.read_text() if agents_path.exists() else ''
 settings_view = (root / 'app/Madeira/SwiftAutofix/AutofixSettingsView.swift').read_text()
+luaing_view = (root / 'app/Madeira/SwiftLuaing/LuaingViews.swift').read_text()
+settings_pages = (root / 'app/Madeira/SettingsPages.swift').read_text()
+app_source = (root / 'app/Madeira/MadeiraApp.swift').read_text()
 
 failures = []
 
@@ -89,6 +92,16 @@ need('bridge has manual start message', 'func sendBeginFixingMessage()' in bridg
 start_slice = bridge.split('func startWatching() async')[1].split('func sendBeginFixingMessage')[0]
 need('bridge startWatching does not send message',
      'func startWatching() async' in bridge and 'client.sendMessage' not in start_slice)
+need('bridge persists running state for restart resume',
+     'AutofixSettings.enabled = true' in bridge and 'AutofixSettings.enabled = false' in bridge)
+need('bridge resumes saved state on app launch', 'resumeIfEnabled()' in app_source and 'func resumeIfEnabled()' in bridge)
+need('bridge has Stop Autofix action', 'func stopAutofix()' in bridge and 'Stop Autofix' in settings_view and 'Stop Autofix' in luaing_view)
+need('bridge retries transient initial connection instead of turning Autofix off',
+     'Reconnecting to T3' in bridge and 'connectedOnce' in bridge)
+need('Autofix lives under Luaing, not Settings',
+     'AutofixSettingsSheet' in settings_view and 'showAutofix' in luaing_view
+     and 'AutofixSettingsSheet()' in luaing_view and 'case .autofix' not in settings_pages
+     and 'AutofixSettingsSection' not in settings_pages)
 
 # Docs for T3 / users (when the catalog is checked out locally).
 for name, text in [('README', readme), ('AGENTS', agents)]:
@@ -103,4 +116,4 @@ for name, text in [('README', readme), ('AGENTS', agents)]:
 if failures:
     print('FAIL: ' + '; '.join(failures), file=sys.stderr)
     sys.exit(1)
-print('Autofix checks passed: new-file creation, path safety, rollback/remove, manual start and docs')
+print('Autofix checks passed: new-file creation, path safety, rollback/remove, restart resume, Luaing entry and docs')

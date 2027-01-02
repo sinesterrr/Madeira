@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fork-only native Autofix settings page.
+// Fork-only native Autofix sheet (opened from the Luaing tab).
 
 import SwiftUI
 import UIKit
@@ -93,9 +93,6 @@ struct AutofixSettingsSection: View {
                         Label("Copy thread ID", systemImage: "doc.on.doc")
                     }
                 }
-                Button("Disconnect", role: .destructive) {
-                    center.disconnect()
-                }
             }
             HStack {
                 Text("Status")
@@ -110,10 +107,19 @@ struct AutofixSettingsSection: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+            if center.enabled {
+                Button(role: .destructive) {
+                    center.stopAutofix()
+                    actionError = ""
+                    actionMessage = "Autofix stopped."
+                } label: {
+                    Label("Stop Autofix", systemImage: "stop.circle")
+                }
+            }
         } header: {
             Text("T3 Code")
         } footer: {
-            Text("Open a thread in T3 Code, paste its link or ID here, paste a scoped T3 bearer token once, then Save & Connect. Madeira keeps watching that thread in the background while Autofix is active. T3 reads Madeira/autofix/AGENTS.md for the AutoFix tool list.")
+            Text("Open a thread in T3 Code, paste its link or ID here, paste a scoped T3 bearer token once, then Save & Connect. Madeira keeps watching that thread in the background while Autofix is active, remembers it when Madeira closes and reopens, and resumes automatically. Tap Stop Autofix to stop it. T3 reads Madeira/autofix/AGENTS.md for the AutoFix tool list.")
         }
         .onAppear {
             endpoint = AutofixSettings.endpoint
@@ -166,16 +172,22 @@ struct AutofixSettingsSection: View {
                         .multilineTextAlignment(.trailing)
                         .lineLimit(2)
                 }
-                Button {
-                    Task {
-                        busy = true
-                        await center.startWatching()
-                        busy = false
+                if center.enabled {
+                    Text("Autofix is running and remembered across app restarts. Use Stop Autofix above to stop it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        Task {
+                            busy = true
+                            await center.startWatching()
+                            busy = false
+                        }
+                    } label: {
+                        Label("Start Autofix", systemImage: "play.circle")
                     }
-                } label: {
-                    Label(center.connected ? "Autofix running" : "Start Autofix", systemImage: "play.circle")
+                    .disabled(busy || center.busy || center.selectedGameID.isEmpty)
                 }
-                .disabled(busy || center.busy || center.selectedGameID.isEmpty)
 
                 Button {
                     Task {
@@ -335,6 +347,27 @@ struct AutofixSettingsSection: View {
                     Text(center.activity[index])
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+/// Autofix sheet opened from the Luaing tab. Autofix is intentionally not a
+/// Settings page; all controls live under Luaing.
+struct AutofixSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                AutofixSettingsSection()
+            }
+            .navigationTitle("Autofix")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
         }

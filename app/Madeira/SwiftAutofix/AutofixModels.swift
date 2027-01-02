@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fork-only native Autofix: settings, Keychain token, catalog/manifest parsing and JSON helpers.
 //
-// Kept under SwiftAutofix so upstream merges only touch SettingsPages and project.pbxproj.
+// Kept under SwiftAutofix so upstream merges only touch LuaingViews and project.pbxproj.
 
 import Foundation
 import Security
